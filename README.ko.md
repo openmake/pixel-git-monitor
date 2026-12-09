@@ -195,4 +195,4 @@ npm run typecheck
 
 ## 라이선스
 
-[Apache License 2.0](LICENSE). 함께 들어 있는 Galmuri 글꼴은 SIL Open Font License 1.1을 따릅니다 (`src/web/public/fonts/Galmuri-OFL.txt`).
+Copyright 2026 openmake. [Apache License 2.0](LICENSE)이며 [NOTICE](NOTICE)도 함께 참고하세요. 함께 들어 있는 Galmuri 글꼴은 SIL Open Font License 1.1을 따릅니다 (`src/web/public/fonts/Galmuri-OFL.txt`).

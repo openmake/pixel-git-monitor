@@ -1,0 +1,9 @@
+Pixel Git Monitor
+Copyright 2026 openmake
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product bundles the Galmuri fonts (src/web/public/fonts/),
+Copyright (c) 2019–2025 Lee Minseo (quiple@quiple.dev),
+licensed under the SIL Open Font License, Version 1.1
+(see src/web/public/fonts/Galmuri-OFL.txt).

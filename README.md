@@ -195,4 +195,4 @@ npm run typecheck
 
 ## License
 
-[Apache License 2.0](LICENSE). The bundled Galmuri fonts are under the SIL Open Font License 1.1 (`src/web/public/fonts/Galmuri-OFL.txt`).
+Copyright 2026 openmake. [Apache License 2.0](LICENSE); see also [NOTICE](NOTICE). The bundled Galmuri fonts are under the SIL Open Font License 1.1 (`src/web/public/fonts/Galmuri-OFL.txt`).
