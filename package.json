@@ -1,6 +1,7 @@
 {
   "name": "pixel-git-monitor",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "scripts": {
     "dev": "concurrently -k npm:dev:server npm:dev:web",

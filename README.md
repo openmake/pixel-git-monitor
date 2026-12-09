@@ -11,7 +11,7 @@ A monitor that shows, as a **pixel-art factory**, where each pull request of a G
 - **Observation drones** carry the commit actually installed in each environment, sealed in a signed envelope, to the control room.
 - The **security guard** stops forged envelopes whose signature does not match.
 
-> The on-screen UI is currently in Korean.
+The screen is available in **English and Korean**. It follows the browser language, and the button at the top right switches between them (the choice is remembered).
 
 ## Quick start
 
@@ -163,6 +163,7 @@ npm run build && npm start
 - **Mobile**: when the screen is narrower than 512px, the canvas stays at 1× and scrolls sideways, automatically scrolling to a station with a problem. Tapping a box pins its PR details. The PR table turns into cards (title + 5 stage chips) and touch targets are at least 44px.
 - **Ordering**: counters and the PR table show what needs attention first (failed → unknown → awaiting verification → in progress → done). Completed PRs are collapsed.
 - **Accessibility**: text colors meet WCAG AA (4.5:1) on the dark background. Canvas content is also provided as a screen-reader summary (`aria-live`). Respects `prefers-reduced-motion`.
+- **Language**: English and Korean. Server messages (verdicts, rejection reasons, errors) are translated on screen, and a test checks that every on-screen string has an English version (`src/shared/i18n.ts`).
 - **Font**: [Galmuri](https://github.com/quiple/galmuri) (SIL Open Font License 1.1, `src/web/public/fonts/Galmuri-OFL.txt`).
 
 ## Configuration (`config/monitor.config.json`)
@@ -182,7 +183,7 @@ npm run build && npm start
 ## Tests
 
 ```bash
-npm test          # 56 tests: verdict engine · automatic verification · signature verification · webhook · observation agent · manual approval · repository connection
+npm test          # 62 tests: verdict engine · automatic verification · signature verification · webhook · observation agent · manual approval · repository connection · translations
 npm run typecheck
 ```
 
@@ -191,3 +192,7 @@ npm run typecheck
 - Manual approval targets a single staging install SHA of the first repository. Approving several repositories separately needs a target-selection UI.
 - Sessions and failed-login records live only in memory, so restarting the server requires logging in again.
 - Signature checkpoint statistics count only since the server started.
+
+## License
+
+[Apache License 2.0](LICENSE). The bundled Galmuri fonts are under the SIL Open Font License 1.1 (`src/web/public/fonts/Galmuri-OFL.txt`).

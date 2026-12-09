@@ -1,5 +1,30 @@
 import type { ApprovalStatus, EnvStatus, MatrixResponse, MatrixRow, MetaResponse, Overall, ReposResponse, SecurityStatus } from '../shared/types'
 import { createScene, H, stageCenterX, W, type Scene } from './factory'
+import { detectLang, getLang, overallName, setLang, stageName, t, trServer, type Lang } from '../shared/i18n'
+
+// ---- 화면 언어 (영어·한국어) ----
+const LANG_KEY = 'px-lang'
+function storedLang(): string | null { try { return localStorage.getItem(LANG_KEY) } catch { return null } }
+setLang(detectLang(storedLang(), navigator.languages ?? [navigator.language]))
+document.documentElement.lang = getLang()
+/** 정적 화면(index.html)의 data-i18n 문구를 바꾼다 */
+function applyStaticText() {
+  document.querySelectorAll<HTMLElement>('[data-i18n]').forEach((el) => { el.textContent = t(el.dataset['i18n']!) })
+  document.querySelectorAll<HTMLElement>('[data-i18n-label]').forEach((el) => el.setAttribute('aria-label', t(el.dataset['i18nLabel']!)))
+  const btn = document.getElementById('langBtn')
+  if (btn) {
+    const next: Lang = getLang() === 'en' ? 'ko' : 'en'
+    btn.textContent = next === 'ko' ? '한국어' : 'English'
+    btn.setAttribute('lang', next)
+    btn.setAttribute('aria-label', `${t('언어')}: ${next === 'ko' ? '한국어' : 'English'}`)
+    btn.onclick = () => {
+      try { localStorage.setItem(LANG_KEY, next) } catch { /* 저장 못 해도 이번 화면은 바꾼다 */ }
+      // 캔버스 배경에 글자를 미리 그려 두므로 새로 읽어 들인다
+      location.reload()
+    }
+  }
+}
+applyStaticText()
 
 // ============================================================
 // Pixel Git Monitor — 메인 진입점
@@ -11,7 +36,7 @@ let latest: MatrixResponse | null = null
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, { credentials: 'same-origin', ...init })
   const body = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error((body as { error?: string }).error ?? `${url}: ${res.status}`)
+  if (!res.ok) throw new Error(trServer((body as { error?: string }).error ?? `${url}: ${res.status}`))
   return body as T
 }
 
@@ -25,15 +50,15 @@ const ageSec = (iso: string | null) => (iso ? Math.max(0, Math.round((Date.now()
 function ago(iso: string | null): string {
   if (!iso) return '—'
   const s = ageSec(iso)
-  if (s < 60) return `${s}초 전`
-  if (s < 3600) return `${Math.round(s / 60)}분 전`
-  if (s < 86400) return `${Math.round(s / 3600)}시간 전`
-  return `${Math.round(s / 86400)}일 전`
+  if (s < 60) return t('{s}초 전', { s })
+  if (s < 3600) return t('{m}분 전', { m: Math.round(s / 60) })
+  if (s < 86400) return t('{h}시간 전', { h: Math.round(s / 3600) })
+  return t('{d}일 전', { d: Math.round(s / 86400) })
 }
 
 /** 상태 아이콘·이름 한 벌 — 표·카운터·주의 띠에서 같이 쓴다 */
 const STATUS_ICON: Record<string, string> = { pass: '✓', done: '✓', fail: '✕', run: '⚙', wait: '…', unknown: '?', na: '–' }
-const STAGE_SHORT: Record<string, string> = { dev: '개발', ci: 'CI', staging: 'STG', verify: '검증', production: '운영' }
+const STAGE_SHORT: Record<string, string> = { dev: t('개발'), ci: t('CI'), staging: t('STG'), verify: t('검증'), production: t('운영') }
 
 // ---- 공장 캔버스 ----
 
@@ -78,8 +103,8 @@ function logicalPoint(ev: MouseEvent): { x: number; y: number } {
 
 function showTooltip(ev: MouseEvent, row: MatrixRow, pinned: boolean) {
   const cell = row.cells.find((c) => c.stage === row.station)
-  tooltip.innerHTML = `<b>#${row.number}</b> ${esc(row.title)}<br><span class="dim">@${esc(row.author)}</span> · ${esc(cell?.text ?? row.overallText)}`
-    + (pinned && row.url ? `<br><a href="${esc(row.url)}" target="_blank" rel="noopener">GitHub에서 열기 →</a>` : '')
+  tooltip.innerHTML = `<b>#${row.number}</b> ${esc(row.title)}<br><span class="dim">@${esc(row.author)}</span> · ${esc(cell ? trServer(cell.text) : overallName(row.overall, row.overallText))}`
+    + (pinned && row.url ? `<br><a href="${esc(row.url)}" target="_blank" rel="noopener">${t('GitHub에서 열기 →')}</a>` : '')
   tooltip.classList.toggle('pinned', pinned)
   const fr = floor.getBoundingClientRect()
   const x = ev.clientX - fr.left + floor.scrollLeft
@@ -118,37 +143,37 @@ interface Attention { cls: 'fail' | 'wait' | 'unknown' | 'ok'; text: string; hre
 function attentionItems(d: MatrixResponse): Attention[] {
   const items: Attention[] = []
   const fails = d.rows.filter((r) => r.overall === 'fail')
-  if (fails.length) items.push({ cls: 'fail', text: `✕ 실패 ${fails.length}건 · #${fails[0]!.number} ${fails[0]!.title}`, href: `#pr-${fails[0]!.number}` })
+  if (fails.length) items.push({ cls: 'fail', text: t('✕ 실패 {n}건 · #{num} {title}', { n: fails.length, num: fails[0]!.number, title: fails[0]!.title }), href: `#pr-${fails[0]!.number}` })
 
   const verifying = d.rows.filter((r) => r.station === 'verify')
   const a = d.approval
-  if (a.enabled && a.target && !a.decided) items.push({ cls: 'wait', text: `… 승인 대기 · ${a.env} ${short(a.target.sha)}${verifying.length ? ` (PR ${verifying.length}건)` : ''}`, href: '#approvalPanel' })
+  if (a.enabled && a.target && !a.decided) items.push({ cls: 'wait', text: t('… 승인 대기 · {env} {sha}', { env: a.env, sha: short(a.target.sha) }) + (verifying.length ? t(' (PR {n}건)', { n: verifying.length }) : ''), href: '#approvalPanel' })
 
   const unknown = d.rows.filter((r) => r.overall === 'unknown')
-  if (unknown.length) items.push({ cls: 'unknown', text: `? 확인 불가 ${unknown.length}건 · #${unknown[0]!.number}`, href: `#pr-${unknown[0]!.number}` })
+  if (unknown.length) items.push({ cls: 'unknown', text: t('? 확인 불가 {n}건 · #{num}', { n: unknown.length, num: unknown[0]!.number }), href: `#pr-${unknown[0]!.number}` })
 
   // 개발(local)은 보고를 받은 적이 있을 때만 끊김을 알린다
   const lost = d.environments.filter((e) => (e.role !== 'dev' || e.sha) && (!e.sha || !e.fresh))
-  if (lost.length) items.push({ cls: 'unknown', text: `관측 끊김 · ${lost.map((e) => e.env).join(', ')}`, href: '#envPanel' })
+  if (lost.length) items.push({ cls: 'unknown', text: t('관측 끊김 · {envs}', { envs: lost.map((e) => e.env).join(', ') }), href: '#envPanel' })
 
   const forged = d.security.recent.filter((r) => !r.ok && ageSec(r.at) < 600)
-  if (forged.length) items.push({ cls: 'fail', text: `✕ 서명 거부 ${forged.length}건 (최근 10분)`, href: '#secPanel' })
+  if (forged.length) items.push({ cls: 'fail', text: t('✕ 서명 거부 {n}건 (최근 10분)', { n: forged.length }), href: '#secPanel' })
 
   const run = d.collection[0]
   const lateSec = (meta?.resyncMinutes ?? 5) * 60 * 2
   if (meta?.demo) return items // 데모는 GitHub 수집을 하지 않는다
-  if (run?.ok === false) items.push({ cls: 'fail', text: '✕ GitHub 수집 실패', href: null })
-  else if (run?.lastRunAt && ageSec(run.lastRunAt) > lateSec) items.push({ cls: 'wait', text: `GitHub 수집 지연 · ${ago(run.lastRunAt)}`, href: null })
+  if (run?.ok === false) items.push({ cls: 'fail', text: t('✕ GitHub 수집 실패'), href: null })
+  else if (run?.lastRunAt && ageSec(run.lastRunAt) > lateSec) items.push({ cls: 'wait', text: t('GitHub 수집 지연 · {ago}', { ago: ago(run.lastRunAt) }), href: null })
 
   return items
 }
 
 function renderAttention(el: HTMLElement, items: Attention[]) {
   el.innerHTML = items.length
-    ? `<span class="attn-title">지금 볼 곳</span>${items.map((i) => i.href
+    ? `<span class="attn-title">${t('지금 볼 곳')}</span>${items.map((i) => i.href
       ? `<a class="attn ${i.cls}" href="${i.href}">${esc(i.text)}</a>`
       : `<span class="attn ${i.cls}">${esc(i.text)}</span>`).join('')}`
-    : '<span class="attn ok">✓ 지금 손댈 곳이 없습니다</span>'
+    : `<span class="attn ok">${t('✓ 지금 손댈 곳이 없습니다')}</span>`
 }
 
 // ---- PR 목록 렌더링 ----
@@ -164,7 +189,7 @@ function sortRows(rows: MatrixRow[]): MatrixRow[] {
 
 function renderPRList(container: HTMLElement, rows: MatrixRow[]) {
   if (!rows.length) {
-    const empty = '<div class="empty-state">수집된 PR이 없습니다. GitHub 동기화를 기다려 주세요…</div>'
+    const empty = `<div class="empty-state">${t('수집된 PR이 없습니다. GitHub 동기화를 기다려 주세요…')}</div>`
     if (empty !== lastListHtml) {
       container.innerHTML = empty
       lastListHtml = empty
@@ -177,24 +202,24 @@ function renderPRList(container: HTMLElement, rows: MatrixRow[]) {
   const done = sorted.filter((r) => r.overall === 'done')
   const shown = showDone ? [...active, ...done.slice(0, 40)] : active
 
-  let html = `<div class="pr-row header"><div>PR</div><div>제목</div>${stages.map((s) => `<div>${esc(s.label)}</div>`).join('')}</div>`
-  if (!active.length) html += '<div class="empty-state small">진행 중인 PR이 없습니다</div>'
+  let html = `<div class="pr-row header"><div>PR</div><div>${t('제목')}</div>${stages.map((s) => `<div>${esc(stageName(s.key, s.label))}</div>`).join('')}</div>`
+  if (!active.length) html += `<div class="empty-state small">${t('진행 중인 PR이 없습니다')}</div>`
   for (const row of shown) {
     html += `<div class="pr-row overall-${row.overall}" id="pr-${row.number}">`
     html += `<div class="pr-cell number">#${row.number}</div>`
     const title = row.url ? `<a href="${esc(row.url)}" target="_blank" rel="noopener">${esc(row.title)}</a>` : esc(row.title)
-    html += `<div class="pr-cell title-cell"><span class="title-text">${title}</span> <span class="author">@${esc(row.author)}</span>${row.automated ? ' <span class="bot">봇</span>' : ''}<span class="overall-text ${row.overall}">${STATUS_ICON[row.overall]} ${esc(row.overallText)}</span></div>`
+    html += `<div class="pr-cell title-cell"><span class="title-text">${title}</span> <span class="author">@${esc(row.author)}</span>${row.automated ? ` <span class="bot">${t('봇')}</span>` : ''}<span class="overall-text ${row.overall}">${STATUS_ICON[row.overall]} ${esc(overallName(row.overall, row.overallText))}</span></div>`
     for (const cell of row.cells) {
       const here = cell.stage === row.station ? ' here' : ''
-      html += `<div class="stage-cell ${cell.status}${here}" title="${esc(cell.text)}${cell.sha ? ` · ${short(cell.sha)}` : ''}">`
+      html += `<div class="stage-cell ${cell.status}${here}" title="${esc(trServer(cell.text))}${cell.sha ? ` · ${short(cell.sha)}` : ''}">`
         + `<span class="icon" aria-hidden="true">${STATUS_ICON[cell.status]}</span>`
         + `<span class="stage-name">${STAGE_SHORT[cell.stage] ?? cell.stage}</span>`
-        + `<span class="txt">${cell.status === 'na' ? '' : esc(cell.text)}</span></div>`
+        + `<span class="txt">${cell.status === 'na' ? '' : esc(trServer(cell.text))}</span></div>`
     }
     html += `</div>`
   }
   if (done.length) {
-    html += `<button type="button" class="more-btn" id="toggleDone" aria-expanded="${showDone}">${showDone ? '완료 숨기기 ▴' : `완료 ${done.length}개 보기 ▾`}</button>`
+    html += `<button type="button" class="more-btn" id="toggleDone" aria-expanded="${showDone}">${showDone ? t('완료 숨기기 ▴') : t('완료 {n}개 보기 ▾', { n: done.length })}</button>`
   }
   // 데이터가 그대로면 다시 그리지 않아 30초 갱신 때 포커스가 사라지지 않는다
   if (html === lastListHtml) return
@@ -221,11 +246,11 @@ function renderPRList(container: HTMLElement, rows: MatrixRow[]) {
 function renderCounters(container: HTMLElement, counts: Record<string, number>) {
   // 손댈 일이 있는 숫자부터: 실패 → 확인 불가 → 진행 → 대기 → 완료
   const items = [
-    { key: 'fail', label: '실패' },
-    { key: 'unknown', label: '확인 불가' },
-    { key: 'run', label: '진행 중' },
-    { key: 'wait', label: '대기' },
-    { key: 'done', label: '완료' },
+    { key: 'fail', label: t('실패') },
+    { key: 'unknown', label: t('확인 불가') },
+    { key: 'run', label: t('진행 중') },
+    { key: 'wait', label: t('대기') },
+    { key: 'done', label: t('완료') },
   ]
   container.innerHTML = items.map((item) => {
     const n = counts[item.key] ?? 0
@@ -238,12 +263,12 @@ function renderEnvironments(container: HTMLElement, envs: EnvStatus[]) {
   // 개발(local) 환경도 관측 에이전트가 있으면 함께 보인다. 보고가 한 번도 없으면 숨긴다
   container.innerHTML = envs.filter((e) => e.role !== 'dev' || e.sha).map((e) => {
     const state = !e.sha ? 'unknown' : e.fresh ? 'pass' : 'fail'
-    const src = e.source === 'agent' ? '서명 관측' : e.source === 'github' ? 'GitHub 기록' : '근거 없음'
+    const src = e.source === 'agent' ? t('서명 관측') : e.source === 'github' ? t('GitHub 기록') : t('근거 없음')
     return `<div class="env-row ${state}">
       <span class="env-name">${esc(e.env)}</span>
       <code>${short(e.sha)}</code>
-      <span class="dim" title="${esc(e.keyId ? `키: ${e.keyId}` : src)}">${src}</span>
-      <span class="env-when">${e.sha ? (e.fresh ? ago(e.observedAt) : `끊김 · ${ago(e.observedAt)}`) : '관측 없음'}</span>
+      <span class="dim" title="${esc(e.keyId ? t('키: {key}', { key: e.keyId }) : src)}">${src}</span>
+      <span class="env-when">${e.sha ? (e.fresh ? ago(e.observedAt) : t('끊김 · {ago}', { ago: ago(e.observedAt) })) : t('관측 없음')}</span>
     </div>`
   }).join('')
 }
@@ -260,13 +285,13 @@ function renderSecurity(container: HTMLElement, sec: SecurityStatus) {
   }
   const line = (r: SecurityStatus['recent'][number], n: number, pin = false) => `<li class="${r.ok ? 'ok' : 'bad'}${pin ? ' pinned' : ''}">
       <span class="sec-mark">${r.ok ? '✓' : '✕'}</span>
-      <span class="sec-chan">${r.channel === 'agent' ? esc(r.keyId ?? '에이전트') : 'GitHub 웹훅'}</span>
-      <span class="sec-reason">${esc(r.reason)}${n > 1 ? ` <b class="times">×${n}</b>` : ''}</span>
+      <span class="sec-chan">${r.channel === 'agent' ? esc(r.keyId ?? t('에이전트')) : t('GitHub 웹훅')}</span>
+      <span class="sec-reason">${esc(trServer(r.reason))}${n > 1 ? ` <b class="times">×${n}</b>` : ''}</span>
       <span class="dim">${ago(r.at)}</span>
     </li>`
   const rows = (pinned ? line(pinned, 1, true) : '') + groups.slice(0, pinned ? 4 : 5).map((g) => line(g.r, g.n)).join('')
-  container.innerHTML = `<div class="sec-summary"><span class="ok">통과 ${sec.accepted}</span><span class="bad">거부 ${sec.rejected}</span></div>
-    <ul class="sec-list">${rows || '<li class="dim sec-empty">아직 받은 제출이 없습니다</li>'}</ul>`
+  container.innerHTML = `<div class="sec-summary"><span class="ok">${t('통과 {n}', { n: sec.accepted })}</span><span class="bad">${t('거부 {n}', { n: sec.rejected })}</span></div>
+    <ul class="sec-list">${rows || `<li class="dim sec-empty">${t('아직 받은 제출이 없습니다')}</li>`}</ul>`
 }
 
 // ---- 승인 데스크 (approval.enabled일 때만 보인다) ----
@@ -274,7 +299,7 @@ function renderSecurity(container: HTMLElement, sec: SecurityStatus) {
 let approvalBusy = false
 let approvalKey = ''
 
-const clock = (iso: string | null) => (iso ? new Date(iso).toLocaleTimeString('ko-KR', { hour12: false }) : '—')
+const clock = (iso: string | null) => (iso ? new Date(iso).toLocaleTimeString(getLang() === 'ko' ? 'ko-KR' : 'en-US', { hour12: false }) : '—')
 
 function renderApproval(container: HTMLElement, a: ApprovalStatus) {
   const panel = document.getElementById('approvalPanel')!
@@ -289,35 +314,35 @@ function renderApproval(container: HTMLElement, a: ApprovalStatus) {
   if (container.contains(document.activeElement) && document.activeElement?.tagName === 'INPUT' && (document.activeElement as HTMLInputElement).value) return
   approvalKey = key
 
-  const t = a.target
+  const tg = a.target
   const decided = a.decided
   let html = `<div class="approval-target">
-      <div><span class="dim">${esc(a.env)}에 설치된 커밋</span> <code>${t ? short(t.sha) : '—'}</code> ${t ? (t.fresh ? '<span class="dim">서명 관측됨</span>' : '<span class="bad">관측 끊김</span>') : '<span class="bad">관측 없음</span>'}</div>
+      <div><span class="dim">${esc(t('{env}에 설치된 커밋', { env: a.env }))}</span> <code>${tg ? short(tg.sha) : '—'}</code> ${tg ? (tg.fresh ? `<span class="dim">${t('서명 관측됨')}</span>` : `<span class="bad">${t('관측 끊김')}</span>`) : `<span class="bad">${t('관측 없음')}</span>`}</div>
       <div class="approval-state ${decided ? (decided.decision === 'ok' ? 'ok' : 'bad') : 'waiting'}">${decided
-        ? `${decided.decision === 'ok' ? '✓ 확인 완료' : '✕ 반려'} · ${esc(decided.actor)} · ${clock(decided.at)}${decided.comment ? ` — ${esc(decided.comment)}` : ''}`
-        : '… 이 커밋은 아직 승인되지 않았습니다'}</div>
+        ? `${decided.decision === 'ok' ? t('✓ 확인 완료') : t('✕ 반려')} · ${esc(decided.actor)} · ${clock(decided.at)}${decided.comment ? ` — ${esc(decided.comment)}` : ''}`
+        : t('… 이 커밋은 아직 승인되지 않았습니다')}</div>
     </div>`
 
   if (!a.session) {
     // 로그인 전에도 승인 버튼을 보여 줘서 '여기서 승인한다'는 걸 알 수 있게
     html += `<form class="approval-login" id="loginForm">
-        <input name="name" autocomplete="username" placeholder="승인자 이름" required aria-label="승인자 이름">
-        <input name="password" type="password" autocomplete="current-password" placeholder="비밀번호" required aria-label="비밀번호">
-        <button type="submit">로그인</button>
+        <input name="name" autocomplete="username" placeholder="${t('승인자 이름')}" required aria-label="${t('승인자 이름')}">
+        <input name="password" type="password" autocomplete="current-password" placeholder="${t('비밀번호')}" required aria-label="${t('비밀번호')}">
+        <button type="submit">${t('로그인')}</button>
       </form>
       <div class="approval-buttons locked" aria-hidden="true">
-        <button type="button" class="ok" disabled tabindex="-1">직접 써 봤고 OK</button>
-        <button type="button" class="bad" disabled tabindex="-1">문제 있음 (반려)</button>
+        <button type="button" class="ok" disabled tabindex="-1">${t('직접 써 봤고 OK')}</button>
+        <button type="button" class="bad" disabled tabindex="-1">${t('문제 있음 (반려)')}</button>
       </div>
-      <div class="dim hint">승인자로 로그인하면 승인·반려할 수 있습니다</div>`
+      <div class="dim hint">${t('승인자로 로그인하면 승인·반려할 수 있습니다')}</div>`
   } else {
-    const canDecide = !!t && t.fresh
+    const canDecide = !!tg && tg.fresh
     html += `<form class="approval-decide" id="decideForm">
-        <div class="dim">로그인: <b>${esc(a.session.actor)}</b> · <button type="button" class="link" id="logoutBtn">로그아웃</button></div>
-        <input name="comment" maxlength="500" placeholder="메모 (반려할 때는 이유 필수)" aria-label="메모">
+        <div class="dim">${t('로그인: ')}<b>${esc(a.session.actor)}</b> · <button type="button" class="link" id="logoutBtn">${t('로그아웃')}</button></div>
+        <input name="comment" maxlength="500" placeholder="${t('메모 (반려할 때는 이유 필수)')}" aria-label="${t('메모 (반려할 때는 이유 필수)')}">
         <div class="approval-buttons">
-          <button type="submit" name="decision" value="ok" class="ok" ${canDecide ? '' : 'disabled'}>직접 써 봤고 OK</button>
-          <button type="submit" name="decision" value="ng" class="bad" ${canDecide ? '' : 'disabled'}>문제 있음 (반려)</button>
+          <button type="submit" name="decision" value="ok" class="ok" ${canDecide ? '' : 'disabled'}>${t('직접 써 봤고 OK')}</button>
+          <button type="submit" name="decision" value="ng" class="bad" ${canDecide ? '' : 'disabled'}>${t('문제 있음 (반려)')}</button>
         </div>
       </form>`
   }
@@ -361,17 +386,17 @@ function renderApproval(container: HTMLElement, a: ApprovalStatus) {
 
   document.getElementById('decideForm')?.addEventListener('submit', async (ev) => {
     ev.preventDefault()
-    if (approvalBusy || !a.session || !t) return
+    if (approvalBusy || !a.session || !tg) return
     const submitter = (ev as SubmitEvent).submitter as HTMLButtonElement | null
     const decision = submitter?.value === 'ng' ? 'ng' : 'ok'
     const comment = String(new FormData(ev.target as HTMLFormElement).get('comment') ?? '')
-    if (decision === 'ok' && !confirm(`${a.env}의 ${short(t.sha)}를 직접 써 보고 확인했습니까?`)) return
+    if (decision === 'ok' && !confirm(t('{env}의 {sha}를 직접 써 보고 확인했습니까?', { env: a.env, sha: short(tg.sha) }))) return
     approvalBusy = true
     try {
       await fetchJson('/api/approval/decide', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-px-csrf': a.session.csrf },
-        body: JSON.stringify({ sha: t.sha, decision, comment: comment || null }),
+        body: JSON.stringify({ sha: tg.sha, decision, comment: comment || null }),
       })
       ;(document.activeElement as HTMLElement | null)?.blur()
       approvalKey = ''
@@ -398,23 +423,23 @@ function renderRepos(container: HTMLElement, r: ReposResponse, csrf: string | nu
   const full = r.repos.length >= r.max
   const editable = r.canEdit && !full
   const hint = r.mode === 'demo'
-    ? '데모에서는 저장소를 연결할 수 없습니다'
+    ? t('데모에서는 저장소를 연결할 수 없습니다')
     : !r.canEdit
-      ? (r.mode === 'login' ? '승인자로 로그인하면 저장소를 연결·해제할 수 있습니다' : '저장소 연결은 모니터 서버 컴퓨터(localhost)에서 열었을 때만 할 수 있습니다')
-      : full ? `저장소는 ${r.max}개까지 연결할 수 있습니다` : '공개 저장소는 바로, 비공개 저장소는 읽기 권한이 있는 토큰이 있어야 연결됩니다'
+      ? (r.mode === 'login' ? t('승인자로 로그인하면 저장소를 연결·해제할 수 있습니다') : t('저장소 연결은 모니터 서버 컴퓨터(localhost)에서 열었을 때만 할 수 있습니다'))
+      : full ? t('저장소는 {max}개까지 연결할 수 있습니다', { max: r.max }) : t('공개 저장소는 바로, 비공개 저장소는 읽기 권한이 있는 토큰이 있어야 연결됩니다')
 
   let html = `<form class="repo-form" id="repoForm">
-      <input name="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://github.com/owner/repo" aria-label="GitHub 저장소 주소" ${editable ? '' : 'disabled'} required>
-      <button type="submit" ${editable ? '' : 'disabled'}>연결</button>
+      <input name="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://github.com/owner/repo" aria-label="${t('GitHub 저장소 주소')}" ${editable ? '' : 'disabled'} required>
+      <button type="submit" ${editable ? '' : 'disabled'}>${t('연결')}</button>
     </form>
     <div class="dim hint">${esc(hint)}</div>
     <div class="approval-msg" id="repoMsg" role="status"></div>`
   html += r.repos.length
     ? `<ul class="repo-list">${r.repos.map((repo) => `<li>
         <a href="https://github.com/${esc(repo)}" target="_blank" rel="noopener noreferrer">${esc(repo)}</a>
-        ${r.canEdit ? `<button type="button" class="link" data-remove="${esc(repo)}" aria-label="${esc(repo)} 연결 해제">해제</button>` : ''}
+        ${r.canEdit ? `<button type="button" class="link" data-remove="${esc(repo)}" aria-label="${esc(t('{repo} 연결 해제', { repo }))}">${t('해제')}</button>` : ''}
       </li>`).join('')}</ul>`
-    : '<div class="repo-empty">아직 감시 중인 저장소가 없습니다. 위에 GitHub 저장소 주소를 입력하세요.</div>'
+    : `<div class="repo-empty">${t('아직 감시 중인 저장소가 없습니다. 위에 GitHub 저장소 주소를 입력하세요.')}</div>`
   container.innerHTML = html
 
   const msg = (s: string, bad = false) => {
@@ -428,13 +453,13 @@ function renderRepos(container: HTMLElement, r: ReposResponse, csrf: string | nu
     if (repoBusy) return
     const url = String(new FormData(ev.target as HTMLFormElement).get('url') ?? '')
     repoBusy = true
-    msg('GitHub에서 저장소를 확인하는 중…')
+    msg(t('GitHub에서 저장소를 확인하는 중…'))
     try {
       const res = await fetchJson<{ repo: string }>('/api/repos', { method: 'POST', headers, body: JSON.stringify({ url }) })
       ;(document.activeElement as HTMLElement | null)?.blur()
       repoKey = ''
       await refresh()
-      msg(`${res.repo} 연결됨 — 수집을 시작했습니다`)
+      msg(t('{repo} 연결됨 — 수집을 시작했습니다', { repo: res.repo }))
     } catch (err) {
       msg(err instanceof Error ? err.message : String(err), true)
     } finally {
@@ -444,7 +469,7 @@ function renderRepos(container: HTMLElement, r: ReposResponse, csrf: string | nu
 
   container.querySelectorAll<HTMLButtonElement>('[data-remove]').forEach((btn) => btn.addEventListener('click', async () => {
     const repo = btn.dataset['remove']!
-    if (repoBusy || !confirm(`${repo} 감시를 멈출까요? (지금까지의 기록은 남습니다)`)) return
+    if (repoBusy || !confirm(t('{repo} 감시를 멈출까요? (지금까지의 기록은 남습니다)', { repo }))) return
     repoBusy = true
     try {
       await fetchJson(`/api/repos/${repo.split('/').map(encodeURIComponent).join('/')}`, { method: 'DELETE', headers })
@@ -463,8 +488,8 @@ function renderRepos(container: HTMLElement, r: ReposResponse, csrf: string | nu
 let lastSummary = ''
 function renderSummary(el: HTMLElement, d: MatrixResponse, items: Attention[]) {
   const c = d.counts
-  const text = `실패 ${c.fail}, 확인 불가 ${c.unknown}, 진행 중 ${c.run}, 대기 ${c.wait}, 완료 ${c.done}. `
-    + (items.length ? `주의: ${items.map((i) => i.text.replace(/^[✕…?✓]\s*/, '')).join('; ')}` : '손댈 곳 없음')
+  const text = t('실패 {fail}, 확인 불가 {unknown}, 진행 중 {run}, 대기 {wait}, 완료 {done}. ', { ...c })
+    + (items.length ? t('주의: {items}', { items: items.map((i) => i.text.replace(/^[✕…?✓]\s*/, '')).join('; ') }) : t('손댈 곳 없음'))
   if (text !== lastSummary) { el.textContent = text; lastSummary = text }
 }
 
@@ -474,7 +499,7 @@ async function init() {
   meta = await fetchJson<MetaResponse>('/api/meta')
   const titleEl = document.getElementById('title')
   if (titleEl && meta) titleEl.textContent = meta.title
-  document.title = `${meta.title} — 공장`
+  document.title = `${meta.title} — ${t('공장')}`
   const demoChip = document.getElementById('demoChip')
   if (demoChip) demoChip.hidden = !meta.demo
 
@@ -514,17 +539,17 @@ async function refresh() {
     const run = data.collection[0]
     if (syncEl) {
       const late = !!run?.lastRunAt && ageSec(run.lastRunAt) > (meta?.resyncMinutes ?? 5) * 60 * 2
-      syncEl.textContent = run?.lastRunAt ? `GitHub 수집 ${ago(run.lastRunAt)}${run.ok === false ? ' · 실패' : ''}` : 'GitHub 수집 대기 중'
+      syncEl.textContent = run?.lastRunAt ? t('GitHub 수집 {ago}', { ago: ago(run.lastRunAt) }) + (run.ok === false ? t(' · 실패') : '') : t('GitHub 수집 대기 중')
       syncEl.classList.toggle('bad', run?.ok === false)
       syncEl.classList.toggle('warn', run?.ok !== false && late)
-      syncEl.title = run?.error ?? (late ? `수집 주기(${meta?.resyncMinutes}분)의 2배가 지났습니다` : '')
+      syncEl.title = run?.error ? trServer(run.error) : (late ? t('수집 주기({m}분)의 2배가 지났습니다', { m: meta?.resyncMinutes ?? 5 }) : '')
     }
     const countEl = document.getElementById('prCount')
-    if (countEl) countEl.textContent = `PR ${data.rows.length}개`
+    if (countEl) countEl.textContent = t('PR {n}개', { n: data.rows.length })
   } catch (err) {
     console.error('갱신 실패:', err)
     const syncEl = document.getElementById('lastSync')
-    if (syncEl) { syncEl.textContent = '서버 연결 끊김'; syncEl.classList.add('bad') }
+    if (syncEl) { syncEl.textContent = t('서버 연결 끊김'); syncEl.classList.add('bad') }
   }
 }
 

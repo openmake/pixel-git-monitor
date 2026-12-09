@@ -2,7 +2,7 @@
 
 [English](README.md) | **한국어**
 
-![Pixel Git Monitor 데모 화면](docs/screenshot.png)
+![Pixel Git Monitor 데모 화면](docs/screenshot-ko.png)
 
 GitHub 저장소의 PR이 **개발 → CI 검사 → Staging 설치 → 검증 → 운영 출하**까지 어디에 와 있는지를 **픽셀 아트 공장**으로 보여 주는 모니터입니다.
 
@@ -10,6 +10,8 @@ GitHub 저장소의 PR이 **개발 → CI 검사 → Staging 설치 → 검증 �
 - PR 상자는 단계가 바뀌면 벨트를 따라 이동하고, 운영까지 끝나면 트럭에 실려 출하됩니다.
 - **관측 드론**은 각 환경에 실제로 설치된 커밋을 서명된 봉투에 담아 관제탑으로 배달합니다.
 - **경비원**은 서명이 맞지 않는 위조 봉투를 막아 냅니다.
+
+화면은 **영어와 한국어**로 볼 수 있습니다. 브라우저 언어를 따르고, 오른쪽 위 버튼으로 바꿀 수 있습니다(고른 언어는 기억합니다).
 
 ## 빠른 시작
 
@@ -161,6 +163,7 @@ npm run build && npm start
 - **모바일**: 화면이 512px보다 좁으면 캔버스를 1배로 유지하고 좌우로 밀어서 봅니다. 문제가 있는 스테이션으로 자동으로 스크롤합니다. 상자를 탭하면 PR 정보가 고정되어 나타납니다. PR 표는 카드(제목 + 단계 칩 5개)로 바뀌고, 터치 영역은 44px 이상입니다.
 - **정렬**: 카운터와 PR 표는 손댈 일부터 보여 줍니다 (실패 → 확인 불가 → 검증 대기 → 진행 → 완료). 완료된 PR은 접혀 있습니다.
 - **접근성**: 글자색은 어두운 배경 위에서 WCAG AA(4.5:1) 이상입니다. 캔버스 내용은 화면 낭독기용 요약 글(`aria-live`)로도 제공됩니다. `prefers-reduced-motion`을 따릅니다.
+- **언어**: 영어·한국어. 서버가 보내는 문구(판정, 거부 이유, 오류)도 화면에서 번역하며, 화면의 모든 문구에 영어 번역이 있는지 테스트로 검사합니다 (`src/shared/i18n.ts`).
 - **글꼴**: [Galmuri](https://github.com/quiple/galmuri) (SIL Open Font License 1.1, `src/web/public/fonts/Galmuri-OFL.txt`).
 
 ## 설정 (`config/monitor.config.json`)
@@ -180,7 +183,7 @@ npm run build && npm start
 ## 테스트
 
 ```bash
-npm test          # 56개: 판정 엔진 · 자동 검증 · 서명 검증 · 웹훅 · 관측 에이전트 · 수동 승인 · 저장소 연결
+npm test          # 62개: 판정 엔진 · 자동 검증 · 서명 검증 · 웹훅 · 관측 에이전트 · 수동 승인 · 저장소 연결 · 번역
 npm run typecheck
 ```
 
@@ -189,3 +192,7 @@ npm run typecheck
 - 수동 승인 대상은 첫 번째 저장소의 staging 설치 SHA 하나입니다. 여러 저장소를 각각 승인하려면 대상 선택 UI가 필요합니다.
 - 세션과 로그인 실패 기록은 메모리에만 있어서, 서버를 재시작하면 다시 로그인해야 합니다.
 - 서명 검사대 통계는 서버 시작 이후 값입니다.
+
+## 라이선스
+
+[Apache License 2.0](LICENSE). 함께 들어 있는 Galmuri 글꼴은 SIL Open Font License 1.1을 따릅니다 (`src/web/public/fonts/Galmuri-OFL.txt`).

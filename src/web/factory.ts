@@ -1,5 +1,7 @@
 // 픽셀 공장 장면 (3/4 탑다운): 서버 판정(MatrixResponse)을 받아 작업자·상자·드론이 움직이는 모습으로 그린다.
 // 상태는 서버가 계산하고, 이 파일은 '어떻게 보일지'만 정한다. 캔버스는 원본 해상도(W×H)로 그리고 CSS로 확대한다.
+// 캔버스 글자는 화면 언어로 (main.ts가 장면을 만들기 전에 언어를 정한다)
+import { lcdText, t as tr } from '../shared/i18n'
 import type { CellStatus, MatrixResponse, MatrixRow, StageKey } from '../shared/types'
 import { STAGE_KEYS } from '../shared/types'
 import { character, type Dir, type Look, type Pose } from './pixel/characters'
@@ -240,7 +242,7 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
       const i = stageIndex('verify')
       stamps.push({ x: colX(i) + 28, y: DESK_Y - 24, ok: d!.decision === 'ok', ttl: 180 })
       const w = workers[i]!
-      w.bubble = { text: d!.decision === 'ok' ? '쾅! 승인' : '반려!', color: d!.decision === 'ok' ? PAL.green : PAL.red, ttl: 140 }
+      w.bubble = { text: d!.decision === 'ok' ? tr('쾅! 승인') : tr('반려!'), color: d!.decision === 'ok' ? PAL.green : PAL.red, ttl: 140 }
       w.timer = Math.max(w.timer, 120)
     }
     prevDecision = sig
@@ -291,7 +293,7 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
         w.timer = 120 + Math.random() * 140
       }
       if (s && s.unknownCount > 0 && Math.random() < 0.4) w.bubble = { text: '?', color: PAL.gray, ttl: 100 }
-      if (w.stage === 'verify' && Math.random() < 0.6) w.bubble = { text: '검증 대기…', color: '#a0700f', ttl: 130 }
+      if (w.stage === 'verify' && Math.random() < 0.6) w.bubble = { text: tr('검증 대기…'), color: '#a0700f', ttl: 130 }
       return
     }
     // 일이 없으면 자리로 돌아가 졸다가, 가끔 기지개를 켜고 한 바퀴 돈다
@@ -381,7 +383,7 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
           boxes.delete(b.key)
           truckState.load++
           truckState.wait = 120
-          floaters.push({ x: TRUCK_X + 22, y: 148, text: '출하!', color: PAL.green, ttl: 80 })
+          floaters.push({ x: TRUCK_X + 22, y: 148, text: tr('출하!'), color: PAL.green, ttl: 80 })
         }
       }
     }
@@ -431,7 +433,7 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
         for (let k = 0; k < 18; k++) {
           particles.push({ x: e.x + 4, y: e.y + 3, vx: (Math.random() - 0.5) * 3, vy: -Math.random() * 2.4, life: 30 + Math.random() * 20, color: k % 3 ? PAL.red : '#f4f4f4', gravity: 0.12 })
         }
-        guard.bubble = { text: '✕ 서명 불일치!', color: PAL.red, ttl: 170 }
+        guard.bubble = { text: tr('✕ 서명 불일치!'), color: PAL.red, ttl: 170 }
         alarm = 90
       }
     }
@@ -502,7 +504,7 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
       const icon: StatusIconKind | null = !s ? 'offline' : s.failCount ? 'fail' : s.unknownCount ? 'unknown'
         : k === 'verify' && s.count ? 'wait' : null
       // 대기 아이콘(‖)이 뜬 기계는 글자도 '대기'로 맞춘다 (실패·확인 불가가 먼저)
-      const sub = !s ? '' : s.failCount ? '실패' : s.unknownCount ? '확인?' : s.runCount && k !== 'dev' ? '가동' : busy && icon !== 'wait' ? '작업' : '대기'
+      const sub = lcdText(!s ? '' : s.failCount ? '실패' : s.unknownCount ? '확인?' : s.runCount && k !== 'dev' ? '가동' : busy && icon !== 'wait' ? '작업' : '대기')
       text(sub, mx + 8, my + 27, shade(color, 0.85), F9)
       if (icon) blit(ctx, statusIcon(icon), mx + 25, my + 17)
 
@@ -565,9 +567,9 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
     }
     // 관제실 벽 현황판: 서명 검사 통과·거부 수
     const sec = data?.security
-    text('서명 통과', 17, 16, DIM, F9)
+    text(tr('서명 통과'), 17, 16, DIM, F9)
     text(String(sec?.accepted ?? 0), 88, 16, PAL.green, F9, 'right')
-    text('위조 거부', 17, 26, DIM, F9)
+    text(tr('위조 거부'), 17, 26, DIM, F9)
     text(String(sec?.rejected ?? 0), 88, 26, (sec?.rejected ?? 0) > 0 ? PAL.red : DIM, F9, 'right')
     // 콘솔 화면 3개: 통과 체크 / 거부 경보 / 신호 파형
     const cy = 43
@@ -680,7 +682,7 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
     ctx.fillStyle = 'rgba(20,17,31,0.35)'
     ctx.fillRect(TRUCK_X + 3, ty + 6, 44, 78)
     blit(ctx, truck(), TRUCK_X, ty)
-    text('출하', TRUCK_X + 23, ty + 36, '#6e5418', F11B, 'center')
+    text(tr('출하'), TRUCK_X + 23, ty + 36, '#6e5418', F11B, 'center')
     for (let i = 0; i < Math.min(truckState.load, 6); i++) blit(ctx, prBox('pass'), TRUCK_X + 6 + (i % 3) * 12, ty + 56 - Math.floor(i / 3) * 10)
     ctx.restore()
   }
@@ -703,12 +705,12 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
           offlineLabeled.add(cx)
           const ly = BELT_Y + 26 + 16 // 통로선(LANE_Y = BELT_Y + 26, '>>'는 ±2) 아래, 책상 위 도색선(DESK_Y - 14)보다 위
           ctx.font = F9
-          const tw = Math.ceil(ctx.measureText('관측 끊김').width)
+          const tw = Math.ceil(ctx.measureText(tr('관측 끊김')).width)
           const left = Math.round(cx - (5 + 3 + tw) / 2)
           ctx.fillStyle = 'rgba(20,17,31,0.78)'
           ctx.fillRect(left - 2, ly - 2, 5 + 3 + tw + 4, 12)
           blit(ctx, statusIcon('offline'), left, ly + 2)
-          text('관측 끊김', left + 8, ly, DIM, F9)
+          text(tr('관측 끊김'), left + 8, ly, DIM, F9)
         }
       } else if (!d.flying) r(x + 7, y + 4, 2, 1, Math.floor(t / 12) % 2 ? PAL.green : PAL.blue)
     }
@@ -716,7 +718,7 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
 
   function drawStamps() {
     for (const s of stamps) {
-      const label = s.ok ? '승인' : '반려'
+      const label = tr(s.ok ? '승인' : '반려')
       ctx.font = F11B
       const sprite = stampMark(s.ok, label, Math.ceil(ctx.measureText(label).width))
       const pop = s.ttl > 168 ? 1 + (s.ttl - 168) / 6 : 1
@@ -766,7 +768,7 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
       text(f.text, f.x, f.y, f.color, F11B, 'center')
       ctx.globalAlpha = 1
     }
-    if (!data) text('공장 가동 준비 중…', W / 2, H / 2, INK, F11B, 'center')
+    if (!data) text(tr('공장 가동 준비 중…'), W / 2, H / 2, INK, F11B, 'center')
   }
 
   function hit(lx: number, ly: number): MatrixRow | null {
@@ -834,7 +836,7 @@ function renderBackground(): HTMLCanvasElement {
     r(DOCK_X, y, 4, 3, PAL.yellow)
     r(DOCK_X, y + 3, 4, 3, '#2a2433')
   }
-  label('출하장', 476, 160, '#9aa3ad', F11)
+  label(tr('출하장'), 476, 160, '#9aa3ad', F11)
 
   // ---- 뒷벽 ----
   r(8, 8, W - 16, 6, '#1d2237')
@@ -863,15 +865,15 @@ function renderBackground(): HTMLCanvasElement {
   // 관제실: 벽 장식 · 콘솔 · 수신함
   blit(g, wallBoard(80, 24), 12, 14)
   blit(g, clock(), 97, 20)
-  label('관제실', 60, 156, '#6f86b4', F11)
+  label(tr('관제실'), 60, 156, '#6f86b4', F11)
   blit(g, consoleDesk(), 14, 40)
   blit(g, inbox(), INBOX.x, INBOX.y)
-  label('수신함', INBOX.x + 10, INBOX.y + 14, '#cfe0ff', F9)
+  label(tr('수신함'), INBOX.x + 10, INBOX.y + 14, '#cfe0ff', F9)
 
   // 스테이션: 간판 · 기계 · 책상
   STAGE_KEYS.forEach((k, i) => {
     const x = colX(i)
-    const name = { dev: '개발', ci: 'CI 검사', staging: 'Staging', verify: '검증', production: '운영' }[k]
+    const name = tr({ dev: '개발', ci: 'CI 검사', staging: 'Staging', verify: '검증', production: '운영' }[k])
     const accent = ACCENT[i]!
     // 라틴 문자가 든 이름만 Galmuri11 (Galmuri9에서는 'CI'가 붙어 보인다), 한글은 Galmuri9로 폭을 아낀다
     const font = /[A-Za-z]/.test(name) ? F11 : F9
@@ -905,7 +907,7 @@ function renderBackground(): HTMLCanvasElement {
   blit(g, pallet(), colX(3) + 28, 254)
   blit(g, plant(true), colX(4) + 42, 246)
   blit(g, poster(), 444, 236)
-  label('안전', 455, 252, PAL.yellow, F9)
+  label(tr('안전'), 455, 252, PAL.yellow, F9)
 
   // 칸막이 벽 (관제실 ↔ 생산 라인), 출입문 하나
   for (const [y0, y1] of [[FLOOR_Y, DOOR_Y0], [DOOR_Y1, H - 8]] as const) {
