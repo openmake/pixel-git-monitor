@@ -1,0 +1,183 @@
+# Pixel Git Monitor
+
+[English](README.md) | **한국어**
+
+![Pixel Git Monitor 데모 화면](docs/screenshot.png)
+
+GitHub 저장소의 PR이 **개발 → CI 검사 → Staging 설치 → 사람 확인 → 운영 출하**까지 어디에 와 있는지를 **픽셀 아트 공장**으로 보여 주는 모니터입니다.
+
+- 스테이션마다 작업자 캐릭터가 있습니다. 일이 있으면 PR 상자로 걸어가 작업하고(망치·돋보기·렌치·도장·운반), 일이 없으면 졸고(zzz), 실패가 생기면 `!`를 띄우고 뛰어다닙니다.
+- PR 상자는 단계가 바뀌면 벨트를 따라 이동하고, 운영까지 끝나면 트럭에 실려 출하됩니다.
+- **관측 드론**은 각 환경에 실제로 설치된 커밋을 서명된 봉투에 담아 관제탑으로 배달합니다.
+- **경비원**은 서명이 맞지 않는 위조 봉투를 막아 냅니다.
+
+## 빠른 시작
+
+```bash
+npm install
+npm run demo      # http://127.0.0.1:4820
+```
+
+데모는 메모리 DB에서 라인이 계속 돌아가도록 흉내 냅니다. PR이 생기고, CI가 돌고, 병합되면 staging에 배포됩니다. 설정의 관측 에이전트(`agents[]`)마다 **실제 HTTP로 서명된 관측**을 보내고, 35초마다 위조 봉투가 날아옵니다.
+사람 확인 데스크에서 `demo` / `pixel-demo-1234`로 로그인하면 직접 승인·반려할 수 있습니다. 40초 동안 아무도 확인하지 않으면 `demo-qa`가 대신 승인합니다.
+
+## 내 저장소 모니터링하기
+
+```bash
+npm install
+npm run build && npm start      # http://127.0.0.1:4820
+```
+
+화면의 **저장소 연결** 칸에 GitHub 저장소 주소(예: `https://github.com/owner/repo`)를 입력하세요. 모니터가 저장소가 있는지 확인하고 곧바로 수집을 시작하며, 연결한 목록은 재시작한 뒤에도 유지됩니다.
+
+- 받는 형식: `https://github.com/owner/repo`(`.git`이나 뒤 경로가 붙어도 됨), `github.com/owner/repo`, `git@github.com:owner/repo.git`, `owner/repo`
+- 최대 10개까지 연결합니다. 연결을 해제하면 그 저장소의 PR은 화면에서 빠지고, 기록은 남습니다.
+- 공개 저장소는 토큰 없이도 됩니다(API 60회/시간이라 수집 주기가 30분으로 늘어납니다). 비공개 저장소는 읽기 권한이 있는 토큰이 필요합니다(아래 참고).
+- 목록을 바꿀 수 있는 사람: 승인자(`approval.approvers`)가 설정돼 있으면 로그인한 승인자(CSRF 토큰 포함), 없으면 모니터 서버 컴퓨터(`localhost`)에서 보낸 요청만 받습니다. 또 허용된 Host(`approval.allowedHosts` 또는 `PIXEL_ALLOWED_HOSTS`)와 같은 출처(Origin)여야 합니다. 외부에 열린 모니터를 아무나 바꾸지 못하게 하기 위해서입니다.
+- 연결한 목록은 DB에 저장됩니다. 설정 파일의 `repos`는 첫 실행 때의 초기 목록일 뿐입니다.
+
+## 상시 구동 예시 (macOS)
+
+아래 이름과 경로는 모두 예시입니다. 자신의 환경에 맞게 바꿔 쓰세요.
+
+- 접속: <http://127.0.0.1:4820> (LAN·외부 주소로 열려면 `approval.allowedHosts`에 그 Host를 추가합니다)
+- 운영 설정과 비밀값은 저장소 밖 `~/.config/pixel-git-monitor/`(권한 600)에 둡니다.
+  - `monitor.config.json`: 운영용 설정. 환경변수 `PIXEL_CONFIG`로 이 파일을 가리킵니다. 저장소의 `config/monitor.config.json`은 데모용입니다.
+  - `monitor.env`: 관측 에이전트 HMAC 비밀값(`PIXEL_AGENT_SECRET_<ENV>`), GitHub 웹훅 비밀값 `PIXEL_WEBHOOK_SECRET`, `PIXEL_CONFIG`
+  - `github-token`: GitHub PAT. 비어 있으면 public API 60회/시간 보호를 위해 30분 주기로 수집하고, 채우면 `collection.resyncMinutes` 주기로 수집합니다.
+- pm2: `pm2 start ecosystem.config.cjs` (위 `monitor.env`와 `github-token`을 읽어 환경변수로 넘깁니다)
+- PAT는 fine-grained token으로 대상 저장소만 지정하고 `Contents`, `Pull requests`, `Checks`, `Deployments`, `Metadata`를 Read로 주면 됩니다. 공개 저장소라면 "Public repositories (read-only)"만으로 충분합니다.
+- 관측 에이전트는 `npm run build:agent`로 만든 단일 파일 `dist/agent/observer.mjs`(Node 20+)를 각 서버에 설치하고 launchd로 상시 구동합니다.
+  - 예: staging `~/deploy/staging/example-app`, production `~/deploy/production/example-app`
+  - 설치 위치: `~/.local/share/pixel-git-monitor-agent/` (실행 파일·설정), 비밀값 `~/.config/pixel-git-monitor/agent.env`(600)
+  - launchd 라벨 예: `com.example.pixel-agent`, 로그 `~/Library/Logs/pixel-agent.log`
+- 배포 폴더가 외장 볼륨(`/Volumes/...`)에 있으면 launchd에서 직접 읽을 때 macOS TCC가 `Operation not permitted`로 막을 수 있습니다. 이때는 `ssh -F /dev/null localhost`로 한 번 감싸 sshd 권한으로 실행하는 방법이 있습니다.
+
+```bash
+# staging 서버 예시 (설치 후에는 launchd가 대신 실행)
+export PIXEL_AGENT_SECRET_STAGING=...        # 모니터 monitor.env의 값과 동일
+node dist/agent/observer.mjs ~/.config/pixel-git-monitor/agents/agent.staging.json
+```
+
+## 아키텍처
+
+```
+GitHub REST (재동기화) ─┐
+GitHub 웹훅 (서명 검증) ─┼─→ SQLite (append-only 이벤트) ─→ 판정 엔진 (순수 함수) ─→ GET /api/* ─→ 픽셀 공장 UI
+관측 에이전트 (서명 검증) ┤
+사람 확인 (로그인·CSRF) ─┘
+```
+
+| 단계 | 근거 | 통과 조건 |
+|---|---|---|
+| 개발 | PR | 병합됨 (열린 PR은 '개발 중' — 전체 판정을 막지 않음) |
+| CI 검사 | check run | `github.checks`의 필수 체크가 모두 성공 |
+| Staging | 관측 에이전트 (없으면 GitHub 배포 기록) | 설치된 커밋이 PR 병합 커밋을 포함 |
+| 사람 확인 | 승인 기록 | 승인자가 PR을 포함하는 staging 커밋을 OK |
+| 운영 | 관측 에이전트 (없으면 GitHub 배포 기록) | 설치된 커밋이 PR 병합 커밋을 포함 |
+
+- "포함"은 기본 브랜치의 최근 100개 커밋 순서로 판단합니다. 그보다 오래된 병합 커밋은 포함된 것으로 봅니다.
+- 관측이 `freshness.observationMinutes`보다 오래되면 해당 단계는 **확인 불가**(관측 끊김)가 됩니다.
+- 사람 확인 없이 운영에 나간 PR은 사람 확인 단계가 **실패**(확인 없이 운영 배포)로 표시됩니다.
+
+## 서명 검증
+
+**관측 에이전트 → `POST /ingest/agent`**
+
+| 헤더 | 값 |
+|---|---|
+| `x-px-key-id` | `agents[].keyId` |
+| `x-px-timestamp` | 유닉스 초 |
+| `x-px-signature-256` | `sha256=` + HMAC-SHA256(비밀값, `${timestamp}.${본문}`) |
+
+서버는 다음 중 하나라도 해당하면 거부하고, 서명 검사대에 이유를 기록합니다. 비밀값과 본문은 기록하지 않습니다.
+- 등록되지 않은 키
+- 타임스탬프가 `maxClockSkewSeconds` 밖
+- 서명 불일치 (상수 시간 비교)
+- 본문 형식 오류·알 수 없는 필드
+- 키에 지정된 환경과 다른 환경을 보고함 (staging 키로 운영 보고 불가)
+- 감시 대상이 아닌 저장소
+- `seq`가 이전 값 이하 (재전송)
+
+**GitHub 웹훅 → `POST /ingest/github`**
+- `X-Hub-Signature-256`을 `github.webhookSecretEnv`의 비밀값으로 검증합니다.
+- `pull_request`, `check_run`, `deployment_status`(success만), `push`(기본 브랜치면 재동기화를 앞당김)를 받습니다.
+
+## 관측 에이전트
+
+각 환경 장비에서 배포 디렉터리의 설치 커밋을 읽어 보고만 합니다. 모니터는 장비에 접속하지 않습니다.
+
+```bash
+cp config/agent.example.json /etc/pixel-agent.json   # env·keyId·gitDir(또는 revisionFile) 수정
+export PIXEL_AGENT_SECRET=$(openssl rand -hex 32)    # 모니터의 agents[].secretEnv와 같은 값
+npm run agent -- /etc/pixel-agent.json
+```
+
+각 서버에 에이전트를 launchd(예: `com.example.pixel-agent`)로 등록해 두면 60초마다 보고하고, 재부팅 후 사용자 로그인 시 자동으로 다시 뜹니다. 상태 확인:
+
+```bash
+ssh <host> 'launchctl print gui/$(id -u)/com.example.pixel-agent | grep -E "state|pid"'
+```
+
+## 사람 확인 승인
+
+1. 승인자 추가:
+   ```bash
+   npm run approver -- alice
+   ```
+   비밀번호는 12자 이상입니다. 출력된 JSON을 `approval.approvers`에 넣습니다.
+2. 승인자가 staging에서 실제로 써 본 뒤 화면의 **사람 확인 데스크**에서 OK 또는 반려(이유 필수)를 누릅니다.
+3. 서버는 요청한 SHA가 **지금 서명된 관측으로 확인된 staging 설치 SHA**와 같을 때만 기록합니다. 오래된 화면에서 누른 승인은 거부됩니다.
+
+보안:
+- scrypt 비밀번호 해시를 씁니다. 로그인 실패가 10분에 5회를 넘으면 잠깁니다.
+- 세션 쿠키는 HttpOnly·SameSite=Strict입니다.
+- 승인 요청은 CSRF 토큰, Origin, Host(`approval.allowedHosts`, 기본 `127.0.0.1:포트`·`localhost:포트`)를 모두 검사합니다.
+
+## 환경변수
+
+```bash
+export PIXEL_GITHUB_TOKEN=ghp_xxxx                    # 선택 — 토큰 값 또는 파일 경로. 없으면 public API 60회/시간
+export PIXEL_WEBHOOK_SECRET=...                        # 웹훅을 쓸 때
+export PIXEL_AGENT_SECRET_STAGING=...                  # agents[].secretEnv
+export PIXEL_AGENT_SECRET_PRODUCTION=...
+export PIXEL_CONFIG=~/.config/pixel-git-monitor/monitor.config.json   # 선택 — 저장소 밖 설정 파일
+export PIXEL_ALLOWED_HOSTS=192.0.2.10:4820             # 선택 — 상태를 바꿀 수 있는 Host 추가
+npm run build && npm start
+```
+
+## 화면 디자인
+
+- **지금 볼 곳 띠**: 실패, 사람 확인 대기, 확인 불가, 관측 끊김, 최근 10분 서명 거부, GitHub 수집 지연(주기의 2배 초과)만 모아 맨 위에 보여 줍니다. 누르면 해당 PR이나 패널로 이동합니다.
+- **픽셀 공장 캔버스**: 512×288 원본 해상도로 그리고, 기기 픽셀 기준 정수 배율로만 확대해 도트 크기가 일정합니다. 스프라이트(캐릭터·기계·소품)는 모두 코드로 직접 그린 것이며 외부 에셋을 쓰지 않습니다 (`src/web/pixel/`). 분위기는 pixel-agents의 3/4 탑다운 사무실 스타일을 참고했습니다.
+- **모바일**: 화면이 512px보다 좁으면 캔버스를 1배로 유지하고 좌우로 밀어서 봅니다. 문제가 있는 스테이션으로 자동으로 스크롤합니다. 상자를 탭하면 PR 정보가 고정되어 나타납니다. PR 표는 카드(제목 + 단계 칩 5개)로 바뀌고, 터치 영역은 44px 이상입니다.
+- **정렬**: 카운터와 PR 표는 손댈 일부터 보여 줍니다 (실패 → 확인 불가 → 사람 확인 대기 → 진행 → 완료). 완료된 PR은 접혀 있습니다.
+- **접근성**: 글자색은 어두운 배경 위에서 WCAG AA(4.5:1) 이상입니다. 캔버스 내용은 화면 낭독기용 요약 글(`aria-live`)로도 제공됩니다. `prefers-reduced-motion`을 따릅니다.
+- **글꼴**: [Galmuri](https://github.com/quiple/galmuri) (SIL Open Font License 1.1, `src/web/public/fonts/Galmuri-OFL.txt`).
+
+## 설정 (`config/monitor.config.json`)
+
+| 항목 | 내용 |
+|---|---|
+| `repos` | 첫 실행 때의 초기 저장소 목록 (`owner/repo`). 비워 두고 화면에서 연결해도 됩니다 |
+| `environments` | dev·staging·production 역할 환경 (역할마다 정확히 1개) |
+| `github.tokenEnv` / `webhookSecretEnv` | 토큰 / 웹훅 비밀값 환경변수 이름 |
+| `github.checks` | 필수 CI 체크 이름 |
+| `agents[]` | 관측 키: `keyId`, 보고할 수 있는 `env`, 비밀값 환경변수 `secretEnv` |
+| `approval` | `enabled`, 확인할 `env`, `approvers[]`, `allowedHosts` |
+| `freshness` | 관측 신선도(분), 서명 타임스탬프 허용 오차(초) |
+| `collection` | 재동기화 주기(분), 저장소당 PR 수 |
+| `ui.refreshSeconds` | 화면 갱신 주기(초) |
+
+## 테스트
+
+```bash
+npm test          # 52개: 판정 엔진 · 서명 검증 · 웹훅 · 관측 에이전트 · 사람 확인 · 저장소 연결
+npm run typecheck
+```
+
+## 알려진 한계 (MVP)
+
+- 사람 확인 대상은 첫 번째 저장소의 staging 설치 SHA 하나입니다. 여러 저장소를 각각 승인하려면 대상 선택 UI가 필요합니다.
+- 세션과 로그인 실패 기록은 메모리에만 있어서, 서버를 재시작하면 다시 로그인해야 합니다.
+- 서명 검사대 통계는 서버 시작 이후 값입니다.

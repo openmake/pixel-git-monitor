@@ -1,0 +1,531 @@
+import type { ApprovalStatus, EnvStatus, MatrixResponse, MatrixRow, MetaResponse, Overall, ReposResponse, SecurityStatus } from '../shared/types'
+import { createScene, H, stageCenterX, W, type Scene } from './factory'
+
+// ============================================================
+// Pixel Git Monitor — 메인 진입점
+// ============================================================
+
+let meta: MetaResponse | null = null
+let latest: MatrixResponse | null = null
+
+async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, { credentials: 'same-origin', ...init })
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error((body as { error?: string }).error ?? `${url}: ${res.status}`)
+  return body as T
+}
+
+function esc(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
+}
+
+const short = (sha: string | null | undefined) => (sha ? sha.slice(0, 7) : '—')
+const ageSec = (iso: string | null) => (iso ? Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000)) : Infinity)
+
+function ago(iso: string | null): string {
+  if (!iso) return '—'
+  const s = ageSec(iso)
+  if (s < 60) return `${s}초 전`
+  if (s < 3600) return `${Math.round(s / 60)}분 전`
+  if (s < 86400) return `${Math.round(s / 3600)}시간 전`
+  return `${Math.round(s / 86400)}일 전`
+}
+
+/** 상태 아이콘·이름 한 벌 — 표·카운터·주의 띠에서 같이 쓴다 */
+const STATUS_ICON: Record<string, string> = { pass: '✓', done: '✓', fail: '✕', run: '⚙', wait: '…', unknown: '?', na: '–' }
+const STAGE_SHORT: Record<string, string> = { dev: '개발', ci: 'CI', staging: 'STG', verify: '확인', production: '운영' }
+
+// ---- 공장 캔버스 ----
+
+const canvas = document.getElementById('factoryCanvas') as HTMLCanvasElement
+const floor = document.getElementById('factoryFloor') as HTMLElement
+const tooltip = document.getElementById('tooltip') as HTMLDivElement
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+// 픽셀 폰트가 준비된 뒤에 장면을 만든다 (정적 배경에 글자를 미리 그리므로)
+let scene: Scene | null = null
+async function loadFonts() {
+  await Promise.all(['10px Galmuri9', '12px Galmuri11', 'bold 12px Galmuri11'].map((f) => document.fonts.load(f, '가A1'))).catch(() => null)
+}
+
+/**
+ * 도트가 고르게 보이도록 기기 픽셀 기준 정수 배율로만 확대한다.
+ * 화면이 512px보다 좁으면(모바일) 1배를 유지하고 좌우로 밀어서 본다 — 글자를 읽을 수 있는 최소 크기.
+ */
+let scale = 1
+function fitCanvas() {
+  const dpr = window.devicePixelRatio || 1
+  const avail = floor.clientWidth
+  scale = Math.max(1, Math.floor((avail * dpr) / W) / dpr)
+  canvas.style.width = `${W * scale}px`
+  canvas.style.height = `${H * scale}px`
+  floor.classList.toggle('scrolls', W * scale > avail + 1)
+}
+fitCanvas()
+window.addEventListener('resize', fitCanvas)
+
+/** 모바일에서 손댈 곳이 있는 스테이션이 화면 가운데 오도록 */
+let autoScrolled = ''
+function scrollToStage(stage: string | null) {
+  if (!floor.classList.contains('scrolls') || !stage || autoScrolled === stage) return
+  autoScrolled = stage
+  floor.scrollTo({ left: stageCenterX(stage) * scale - floor.clientWidth / 2, behavior: reducedMotion ? 'auto' : 'smooth' })
+}
+
+function logicalPoint(ev: MouseEvent): { x: number; y: number } {
+  const rect = canvas.getBoundingClientRect()
+  return { x: ((ev.clientX - rect.left) / rect.width) * W, y: ((ev.clientY - rect.top) / rect.height) * H }
+}
+
+function showTooltip(ev: MouseEvent, row: MatrixRow, pinned: boolean) {
+  const cell = row.cells.find((c) => c.stage === row.station)
+  tooltip.innerHTML = `<b>#${row.number}</b> ${esc(row.title)}<br><span class="dim">@${esc(row.author)}</span> · ${esc(cell?.text ?? row.overallText)}`
+    + (pinned && row.url ? `<br><a href="${esc(row.url)}" target="_blank" rel="noopener">GitHub에서 열기 →</a>` : '')
+  tooltip.classList.toggle('pinned', pinned)
+  const fr = floor.getBoundingClientRect()
+  const x = ev.clientX - fr.left + floor.scrollLeft
+  const maxX = floor.scrollLeft + floor.clientWidth - Math.min(320, floor.clientWidth - 16) - 8
+  tooltip.style.left = `${Math.max(floor.scrollLeft + 8, Math.min(x + 12, maxX))}px`
+  tooltip.style.top = `${ev.clientY - fr.top + 12}px`
+  tooltip.hidden = false
+}
+
+let lastPointer = 'mouse'
+canvas.addEventListener('pointerdown', (ev) => { lastPointer = ev.pointerType })
+canvas.addEventListener('mousemove', (ev) => {
+  if (lastPointer === 'touch' || tooltip.classList.contains('pinned')) return
+  const row = scene?.hit(logicalPoint(ev).x, logicalPoint(ev).y) ?? null
+  canvas.style.cursor = row?.url ? 'pointer' : 'default'
+  if (!row) { tooltip.hidden = true; return }
+  showTooltip(ev, row, false)
+})
+canvas.addEventListener('mouseleave', () => { if (!tooltip.classList.contains('pinned')) tooltip.hidden = true })
+canvas.addEventListener('click', (ev) => {
+  const p = logicalPoint(ev)
+  const row = scene?.hit(p.x, p.y) ?? null
+  // 터치는 마우스 올리기가 없으므로: 한 번 탭하면 정보 + 열기 링크를 고정해서 보여 준다
+  if (lastPointer === 'touch') {
+    if (row) showTooltip(ev, row, true)
+    else { tooltip.hidden = true; tooltip.classList.remove('pinned') }
+    return
+  }
+  if (row?.url) window.open(row.url, '_blank', 'noopener')
+})
+
+// ---- 주의 필요 띠: 지금 사람이 손댈 곳만 모은다 ----
+
+interface Attention { cls: 'fail' | 'wait' | 'unknown' | 'ok'; text: string; href: string | null }
+
+function attentionItems(d: MatrixResponse): Attention[] {
+  const items: Attention[] = []
+  const fails = d.rows.filter((r) => r.overall === 'fail')
+  if (fails.length) items.push({ cls: 'fail', text: `✕ 실패 ${fails.length}건 · #${fails[0]!.number} ${fails[0]!.title}`, href: `#pr-${fails[0]!.number}` })
+
+  const verifying = d.rows.filter((r) => r.station === 'verify')
+  const a = d.approval
+  if (a.enabled && a.target && !a.decided) items.push({ cls: 'wait', text: `… 사람 확인 대기 · ${a.env} ${short(a.target.sha)}${verifying.length ? ` (PR ${verifying.length}건)` : ''}`, href: '#approvalPanel' })
+
+  const unknown = d.rows.filter((r) => r.overall === 'unknown')
+  if (unknown.length) items.push({ cls: 'unknown', text: `? 확인 불가 ${unknown.length}건 · #${unknown[0]!.number}`, href: `#pr-${unknown[0]!.number}` })
+
+  // 개발(local)은 보고를 받은 적이 있을 때만 끊김을 알린다
+  const lost = d.environments.filter((e) => (e.role !== 'dev' || e.sha) && (!e.sha || !e.fresh))
+  if (lost.length) items.push({ cls: 'unknown', text: `관측 끊김 · ${lost.map((e) => e.env).join(', ')}`, href: '#envPanel' })
+
+  const forged = d.security.recent.filter((r) => !r.ok && ageSec(r.at) < 600)
+  if (forged.length) items.push({ cls: 'fail', text: `✕ 서명 거부 ${forged.length}건 (최근 10분)`, href: '#secPanel' })
+
+  const run = d.collection[0]
+  const lateSec = (meta?.resyncMinutes ?? 5) * 60 * 2
+  if (meta?.demo) return items // 데모는 GitHub 수집을 하지 않는다
+  if (run?.ok === false) items.push({ cls: 'fail', text: '✕ GitHub 수집 실패', href: null })
+  else if (run?.lastRunAt && ageSec(run.lastRunAt) > lateSec) items.push({ cls: 'wait', text: `GitHub 수집 지연 · ${ago(run.lastRunAt)}`, href: null })
+
+  return items
+}
+
+function renderAttention(el: HTMLElement, items: Attention[]) {
+  el.innerHTML = items.length
+    ? `<span class="attn-title">지금 볼 곳</span>${items.map((i) => i.href
+      ? `<a class="attn ${i.cls}" href="${i.href}">${esc(i.text)}</a>`
+      : `<span class="attn ${i.cls}">${esc(i.text)}</span>`).join('')}`
+    : '<span class="attn ok">✓ 지금 손댈 곳이 없습니다</span>'
+}
+
+// ---- PR 목록 렌더링 ----
+
+const OVERALL_ORDER: Overall[] = ['fail', 'unknown', 'wait', 'run', 'done']
+let showDone = false
+let lastListHtml = ''
+
+function sortRows(rows: MatrixRow[]): MatrixRow[] {
+  const rank = (r: MatrixRow) => OVERALL_ORDER.indexOf(r.overall) * 2 + (r.overall === 'wait' && r.station !== 'verify' ? 1 : 0)
+  return rows.map((r, i) => ({ r, i })).sort((a, b) => rank(a.r) - rank(b.r) || a.i - b.i).map((x) => x.r)
+}
+
+function renderPRList(container: HTMLElement, rows: MatrixRow[]) {
+  if (!rows.length) {
+    const empty = '<div class="empty-state">수집된 PR이 없습니다. GitHub 동기화를 기다려 주세요…</div>'
+    if (empty !== lastListHtml) {
+      container.innerHTML = empty
+      lastListHtml = empty
+    }
+    return
+  }
+  const stages = meta?.stages ?? []
+  const sorted = sortRows(rows)
+  const active = sorted.filter((r) => r.overall !== 'done')
+  const done = sorted.filter((r) => r.overall === 'done')
+  const shown = showDone ? [...active, ...done.slice(0, 40)] : active
+
+  let html = `<div class="pr-row header"><div>PR</div><div>제목</div>${stages.map((s) => `<div>${esc(s.label)}</div>`).join('')}</div>`
+  if (!active.length) html += '<div class="empty-state small">진행 중인 PR이 없습니다</div>'
+  for (const row of shown) {
+    html += `<div class="pr-row overall-${row.overall}" id="pr-${row.number}">`
+    html += `<div class="pr-cell number">#${row.number}</div>`
+    const title = row.url ? `<a href="${esc(row.url)}" target="_blank" rel="noopener">${esc(row.title)}</a>` : esc(row.title)
+    html += `<div class="pr-cell title-cell"><span class="title-text">${title}</span> <span class="author">@${esc(row.author)}</span>${row.automated ? ' <span class="bot">봇</span>' : ''}<span class="overall-text ${row.overall}">${STATUS_ICON[row.overall]} ${esc(row.overallText)}</span></div>`
+    for (const cell of row.cells) {
+      const here = cell.stage === row.station ? ' here' : ''
+      html += `<div class="stage-cell ${cell.status}${here}" title="${esc(cell.text)}${cell.sha ? ` · ${short(cell.sha)}` : ''}">`
+        + `<span class="icon" aria-hidden="true">${STATUS_ICON[cell.status]}</span>`
+        + `<span class="stage-name">${STAGE_SHORT[cell.stage] ?? cell.stage}</span>`
+        + `<span class="txt">${cell.status === 'na' ? '' : esc(cell.text)}</span></div>`
+    }
+    html += `</div>`
+  }
+  if (done.length) {
+    html += `<button type="button" class="more-btn" id="toggleDone" aria-expanded="${showDone}">${showDone ? '완료 숨기기 ▴' : `완료 ${done.length}개 보기 ▾`}</button>`
+  }
+  // 데이터가 그대로면 다시 그리지 않아 30초 갱신 때 포커스가 사라지지 않는다
+  if (html === lastListHtml) return
+
+  // 접기·펼치기나 데이터 변경으로 목록을 다시 그려도 키보드 포커스를 같은 곳에 둔다
+  const focused = document.activeElement instanceof HTMLElement && container.contains(document.activeElement)
+    ? { id: document.activeElement.id, href: document.activeElement.getAttribute('href') }
+    : null
+
+  container.innerHTML = html
+  lastListHtml = html
+  document.getElementById('toggleDone')?.addEventListener('click', () => {
+    showDone = !showDone
+    if (latest) renderPRList(container, latest.rows)
+  })
+
+  if (focused?.id) document.getElementById(focused.id)?.focus({ preventScroll: true })
+  else if (focused?.href) {
+    const link = Array.from(container.querySelectorAll('a')).find((a) => a.getAttribute('href') === focused.href)
+    link?.focus({ preventScroll: true })
+  }
+}
+
+function renderCounters(container: HTMLElement, counts: Record<string, number>) {
+  // 손댈 일이 있는 숫자부터: 실패 → 확인 불가 → 진행 → 대기 → 완료
+  const items = [
+    { key: 'fail', label: '실패' },
+    { key: 'unknown', label: '확인 불가' },
+    { key: 'run', label: '진행 중' },
+    { key: 'wait', label: '대기' },
+    { key: 'done', label: '완료' },
+  ]
+  container.innerHTML = items.map((item) => {
+    const n = counts[item.key] ?? 0
+    const hot = (item.key === 'fail' || item.key === 'unknown') && n > 0 ? ' hot' : ''
+    return `<div class="counter-card ${item.key}${hot}"><span class="count"><span class="count-icon" aria-hidden="true">${STATUS_ICON[item.key]}</span>${n}</span><span class="label">${item.label}</span></div>`
+  }).join('')
+}
+
+function renderEnvironments(container: HTMLElement, envs: EnvStatus[]) {
+  // 개발(local) 환경도 관측 에이전트가 있으면 함께 보인다. 보고가 한 번도 없으면 숨긴다
+  container.innerHTML = envs.filter((e) => e.role !== 'dev' || e.sha).map((e) => {
+    const state = !e.sha ? 'unknown' : e.fresh ? 'pass' : 'fail'
+    const src = e.source === 'agent' ? '서명 관측' : e.source === 'github' ? 'GitHub 기록' : '근거 없음'
+    return `<div class="env-row ${state}">
+      <span class="env-name">${esc(e.env)}</span>
+      <code>${short(e.sha)}</code>
+      <span class="dim" title="${esc(e.keyId ? `키: ${e.keyId}` : src)}">${src}</span>
+      <span class="env-when">${e.sha ? (e.fresh ? ago(e.observedAt) : `끊김 · ${ago(e.observedAt)}`) : '관측 없음'}</span>
+    </div>`
+  }).join('')
+}
+
+function renderSecurity(container: HTMLElement, sec: SecurityStatus) {
+  // 같은 결과가 연달아 오면 한 줄로 묶고, 가장 최근 거부는 맨 위에 고정한다
+  const pinned = sec.recent.find((r) => !r.ok) ?? null
+  const groups: { r: SecurityStatus['recent'][number]; n: number }[] = []
+  for (const r of sec.recent) {
+    if (r === pinned) continue
+    const last = groups[groups.length - 1]
+    if (last && last.r.ok === r.ok && last.r.keyId === r.keyId && last.r.channel === r.channel && last.r.reason.replace(/[0-9a-f]{7}/, '') === r.reason.replace(/[0-9a-f]{7}/, '')) last.n++
+    else groups.push({ r, n: 1 })
+  }
+  const line = (r: SecurityStatus['recent'][number], n: number, pin = false) => `<li class="${r.ok ? 'ok' : 'bad'}${pin ? ' pinned' : ''}">
+      <span class="sec-mark">${r.ok ? '✓' : '✕'}</span>
+      <span class="sec-chan">${r.channel === 'agent' ? esc(r.keyId ?? '에이전트') : 'GitHub 웹훅'}</span>
+      <span class="sec-reason">${esc(r.reason)}${n > 1 ? ` <b class="times">×${n}</b>` : ''}</span>
+      <span class="dim">${ago(r.at)}</span>
+    </li>`
+  const rows = (pinned ? line(pinned, 1, true) : '') + groups.slice(0, pinned ? 4 : 5).map((g) => line(g.r, g.n)).join('')
+  container.innerHTML = `<div class="sec-summary"><span class="ok">통과 ${sec.accepted}</span><span class="bad">거부 ${sec.rejected}</span></div>
+    <ul class="sec-list">${rows || '<li class="dim sec-empty">아직 받은 제출이 없습니다</li>'}</ul>`
+}
+
+// ---- 사람 확인 데스크 ----
+
+let approvalBusy = false
+let approvalKey = ''
+
+const clock = (iso: string | null) => (iso ? new Date(iso).toLocaleTimeString('ko-KR', { hour12: false }) : '—')
+
+function renderApproval(container: HTMLElement, a: ApprovalStatus) {
+  const panel = document.getElementById('approvalPanel')!
+  if (!a.enabled) {
+    panel.hidden = true
+    return
+  }
+  panel.hidden = false
+  // 내용이 바뀔 때만 다시 그린다 — 입력 중인 칸·버튼이 갱신 주기마다 새로 만들어지지 않게
+  const key = JSON.stringify([a.target?.sha, a.target?.fresh, a.decided?.at, a.session?.actor, a.recent.map((r) => r.at)])
+  if (key === approvalKey) return
+  if (container.contains(document.activeElement) && document.activeElement?.tagName === 'INPUT' && (document.activeElement as HTMLInputElement).value) return
+  approvalKey = key
+
+  const t = a.target
+  const decided = a.decided
+  let html = `<div class="approval-target">
+      <div><span class="dim">${esc(a.env)}에 설치된 커밋</span> <code>${t ? short(t.sha) : '—'}</code> ${t ? (t.fresh ? '<span class="dim">서명 관측됨</span>' : '<span class="bad">관측 끊김</span>') : '<span class="bad">관측 없음</span>'}</div>
+      <div class="approval-state ${decided ? (decided.decision === 'ok' ? 'ok' : 'bad') : 'waiting'}">${decided
+        ? `${decided.decision === 'ok' ? '✓ 확인 완료' : '✕ 반려'} · ${esc(decided.actor)} · ${clock(decided.at)}${decided.comment ? ` — ${esc(decided.comment)}` : ''}`
+        : '… 이 커밋은 아직 사람이 확인하지 않았습니다'}</div>
+    </div>`
+
+  if (!a.session) {
+    // 로그인 전에도 승인 버튼을 보여 줘서 '여기서 승인한다'는 걸 알 수 있게
+    html += `<form class="approval-login" id="loginForm">
+        <input name="name" autocomplete="username" placeholder="승인자 이름" required aria-label="승인자 이름">
+        <input name="password" type="password" autocomplete="current-password" placeholder="비밀번호" required aria-label="비밀번호">
+        <button type="submit">로그인</button>
+      </form>
+      <div class="approval-buttons locked" aria-hidden="true">
+        <button type="button" class="ok" disabled tabindex="-1">직접 써 봤고 OK</button>
+        <button type="button" class="bad" disabled tabindex="-1">문제 있음 (반려)</button>
+      </div>
+      <div class="dim hint">승인자로 로그인하면 승인·반려할 수 있습니다</div>`
+  } else {
+    const canDecide = !!t && t.fresh
+    html += `<form class="approval-decide" id="decideForm">
+        <div class="dim">로그인: <b>${esc(a.session.actor)}</b> · <button type="button" class="link" id="logoutBtn">로그아웃</button></div>
+        <input name="comment" maxlength="500" placeholder="메모 (반려할 때는 이유 필수)" aria-label="메모">
+        <div class="approval-buttons">
+          <button type="submit" name="decision" value="ok" class="ok" ${canDecide ? '' : 'disabled'}>직접 써 봤고 OK</button>
+          <button type="submit" name="decision" value="ng" class="bad" ${canDecide ? '' : 'disabled'}>문제 있음 (반려)</button>
+        </div>
+      </form>`
+  }
+  html += `<div class="approval-msg" id="approvalMsg" role="status"></div>`
+  if (a.recent.length) {
+    html += `<ul class="approval-recent">${a.recent.map((r) => `<li class="${r.decision === 'ok' ? 'ok' : 'bad'}">${r.decision === 'ok' ? '✓' : '✕'} <code>${short(r.sha)}</code> ${esc(r.actor)} <span class="dim">${clock(r.at)}</span></li>`).join('')}</ul>`
+  }
+  container.innerHTML = html
+
+  const msg = (s: string, bad = false) => {
+    const el = document.getElementById('approvalMsg')
+    if (el) { el.textContent = s; el.className = `approval-msg ${bad ? 'bad' : 'ok'}` }
+  }
+
+  document.getElementById('loginForm')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault()
+    if (approvalBusy) return
+    approvalBusy = true
+    const f = new FormData(ev.target as HTMLFormElement)
+    try {
+      await fetchJson('/api/approval/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: f.get('name'), password: f.get('password') }),
+      })
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      approvalKey = ''
+      await refresh()
+    } catch (err) {
+      msg(err instanceof Error ? err.message : String(err), true)
+    } finally {
+      approvalBusy = false
+    }
+  })
+
+  document.getElementById('logoutBtn')?.addEventListener('click', async () => {
+    await fetchJson('/api/approval/logout', { method: 'POST' }).catch(() => null)
+    approvalKey = ''
+    await refresh()
+  })
+
+  document.getElementById('decideForm')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault()
+    if (approvalBusy || !a.session || !t) return
+    const submitter = (ev as SubmitEvent).submitter as HTMLButtonElement | null
+    const decision = submitter?.value === 'ng' ? 'ng' : 'ok'
+    const comment = String(new FormData(ev.target as HTMLFormElement).get('comment') ?? '')
+    if (decision === 'ok' && !confirm(`${a.env}의 ${short(t.sha)}를 직접 써 보고 확인했습니까?`)) return
+    approvalBusy = true
+    try {
+      await fetchJson('/api/approval/decide', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-px-csrf': a.session.csrf },
+        body: JSON.stringify({ sha: t.sha, decision, comment: comment || null }),
+      })
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      approvalKey = ''
+      await refresh()
+    } catch (err) {
+      msg(err instanceof Error ? err.message : String(err), true)
+    } finally {
+      approvalBusy = false
+    }
+  })
+}
+
+// ---- 저장소 연결 ----
+
+let repoKey = ''
+let repoBusy = false
+function renderRepos(container: HTMLElement, r: ReposResponse, csrf: string | null) {
+  const key = JSON.stringify([r.repos, r.mode, r.canEdit])
+  if (key === repoKey) return
+  // 주소를 입력하는 중이면 갱신 주기마다 다시 그리지 않는다
+  if (container.contains(document.activeElement) && document.activeElement?.tagName === 'INPUT' && (document.activeElement as HTMLInputElement).value) return
+  repoKey = key
+
+  const full = r.repos.length >= r.max
+  const editable = r.canEdit && !full
+  const hint = r.mode === 'demo'
+    ? '데모에서는 저장소를 연결할 수 없습니다'
+    : !r.canEdit
+      ? (r.mode === 'login' ? '승인자로 로그인하면 저장소를 연결·해제할 수 있습니다' : '저장소 연결은 모니터 서버 컴퓨터(localhost)에서 열었을 때만 할 수 있습니다')
+      : full ? `저장소는 ${r.max}개까지 연결할 수 있습니다` : '공개 저장소는 바로, 비공개 저장소는 읽기 권한이 있는 토큰이 있어야 연결됩니다'
+
+  let html = `<form class="repo-form" id="repoForm">
+      <input name="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://github.com/owner/repo" aria-label="GitHub 저장소 주소" ${editable ? '' : 'disabled'} required>
+      <button type="submit" ${editable ? '' : 'disabled'}>연결</button>
+    </form>
+    <div class="dim hint">${esc(hint)}</div>
+    <div class="approval-msg" id="repoMsg" role="status"></div>`
+  html += r.repos.length
+    ? `<ul class="repo-list">${r.repos.map((repo) => `<li>
+        <a href="https://github.com/${esc(repo)}" target="_blank" rel="noopener noreferrer">${esc(repo)}</a>
+        ${r.canEdit ? `<button type="button" class="link" data-remove="${esc(repo)}" aria-label="${esc(repo)} 연결 해제">해제</button>` : ''}
+      </li>`).join('')}</ul>`
+    : '<div class="repo-empty">아직 감시 중인 저장소가 없습니다. 위에 GitHub 저장소 주소를 입력하세요.</div>'
+  container.innerHTML = html
+
+  const msg = (s: string, bad = false) => {
+    const el = document.getElementById('repoMsg')
+    if (el) { el.textContent = s; el.className = `approval-msg ${bad ? 'bad' : 'ok'}` }
+  }
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(csrf ? { 'x-px-csrf': csrf } : {}) }
+
+  document.getElementById('repoForm')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault()
+    if (repoBusy) return
+    const url = String(new FormData(ev.target as HTMLFormElement).get('url') ?? '')
+    repoBusy = true
+    msg('GitHub에서 저장소를 확인하는 중…')
+    try {
+      const res = await fetchJson<{ repo: string }>('/api/repos', { method: 'POST', headers, body: JSON.stringify({ url }) })
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      repoKey = ''
+      await refresh()
+      msg(`${res.repo} 연결됨 — 수집을 시작했습니다`)
+    } catch (err) {
+      msg(err instanceof Error ? err.message : String(err), true)
+    } finally {
+      repoBusy = false
+    }
+  })
+
+  container.querySelectorAll<HTMLButtonElement>('[data-remove]').forEach((btn) => btn.addEventListener('click', async () => {
+    const repo = btn.dataset['remove']!
+    if (repoBusy || !confirm(`${repo} 감시를 멈출까요? (지금까지의 기록은 남습니다)`)) return
+    repoBusy = true
+    try {
+      await fetchJson(`/api/repos/${repo.split('/').map(encodeURIComponent).join('/')}`, { method: 'DELETE', headers })
+      repoKey = ''
+      await refresh()
+    } catch (err) {
+      msg(err instanceof Error ? err.message : String(err), true)
+    } finally {
+      repoBusy = false
+    }
+  }))
+}
+
+// ---- 화면 낭독기용 요약 (캔버스 내용을 글로) ----
+
+let lastSummary = ''
+function renderSummary(el: HTMLElement, d: MatrixResponse, items: Attention[]) {
+  const c = d.counts
+  const text = `실패 ${c.fail}, 확인 불가 ${c.unknown}, 진행 중 ${c.run}, 대기 ${c.wait}, 완료 ${c.done}. `
+    + (items.length ? `주의: ${items.map((i) => i.text.replace(/^[✕…?✓]\s*/, '')).join('; ')}` : '손댈 곳 없음')
+  if (text !== lastSummary) { el.textContent = text; lastSummary = text }
+}
+
+// ---- 메인 루프 ----
+
+async function init() {
+  meta = await fetchJson<MetaResponse>('/api/meta')
+  const titleEl = document.getElementById('title')
+  if (titleEl && meta) titleEl.textContent = meta.title
+  document.title = `${meta.title} — 공장`
+  const demoChip = document.getElementById('demoChip')
+  if (demoChip) demoChip.hidden = !meta.demo
+
+  await loadFonts()
+  scene = createScene(canvas, { reducedMotion })
+  fitCanvas()
+  await refresh()
+  const animate = () => {
+    scene!.frame()
+    requestAnimationFrame(animate)
+  }
+  animate()
+
+  setInterval(refresh, (meta?.refreshSeconds ?? 30) * 1000)
+}
+
+async function refresh() {
+  try {
+    const [data, repos] = await Promise.all([fetchJson<MatrixResponse>('/api/matrix'), fetchJson<ReposResponse>('/api/repos')])
+    latest = data
+    renderRepos(document.getElementById('repoBody')!, repos, data.approval.session?.csrf ?? null)
+    scene?.update(data)
+
+    const items = attentionItems(data)
+    renderAttention(document.getElementById('attention')!, items)
+    renderSummary(document.getElementById('srSummary')!, data, items)
+    renderPRList(document.getElementById('prList')!, data.rows)
+    renderCounters(document.getElementById('counters')!, data.counts)
+    renderEnvironments(document.getElementById('envList')!, data.environments)
+    renderSecurity(document.getElementById('securityList')!, data.security)
+    renderApproval(document.getElementById('approvalBody')!, data.approval)
+
+    const focus = data.rows.find((r) => r.overall === 'fail')?.station ?? data.rows.find((r) => r.station === 'verify')?.station ?? null
+    scrollToStage(focus)
+
+    const syncEl = document.getElementById('lastSync')
+    const run = data.collection[0]
+    if (syncEl) {
+      const late = !!run?.lastRunAt && ageSec(run.lastRunAt) > (meta?.resyncMinutes ?? 5) * 60 * 2
+      syncEl.textContent = run?.lastRunAt ? `GitHub 수집 ${ago(run.lastRunAt)}${run.ok === false ? ' · 실패' : ''}` : 'GitHub 수집 대기 중'
+      syncEl.classList.toggle('bad', run?.ok === false)
+      syncEl.classList.toggle('warn', run?.ok !== false && late)
+      syncEl.title = run?.error ?? (late ? `수집 주기(${meta?.resyncMinutes}분)의 2배가 지났습니다` : '')
+    }
+    const countEl = document.getElementById('prCount')
+    if (countEl) countEl.textContent = `PR ${data.rows.length}개`
+  } catch (err) {
+    console.error('갱신 실패:', err)
+    const syncEl = document.getElementById('lastSync')
+    if (syncEl) { syncEl.textContent = '서버 연결 끊김'; syncEl.classList.add('bad') }
+  }
+}
+
+init()

@@ -1,0 +1,18 @@
+node_modules/
+dist/
+data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# 로컬 실행 산출물·임시 파일 (업로드 제외)
+.playwright-mcp/
+stdout
+*.png
+!src/**/*.png
+*.bak-*
+.DS_Store
+# 운영 설정은 ~/.config/pixel-git-monitor/ 에 둔다
+config/agent.*.json
+!config/agent.example.json
+!docs/*.png

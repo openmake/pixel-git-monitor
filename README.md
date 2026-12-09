@@ -1,0 +1,185 @@
+# Pixel Git Monitor
+
+**English** | [한국어](README.ko.md)
+
+![Pixel Git Monitor demo screen](docs/screenshot.png)
+
+A monitor that shows, as a **pixel-art factory**, where each pull request of a GitHub repository is on its way from **development → CI checks → staging install → human check → production shipment**.
+
+- Every station has a worker. When there is work, the worker walks to the PR box and works on it (hammer, magnifier, wrench, stamp, carrying); with nothing to do they doze off (zzz); when something fails they raise a `!` and run around.
+- PR boxes move along the belt as their stage changes, and once production is done they are loaded onto the truck and shipped.
+- **Observation drones** carry the commit actually installed in each environment, sealed in a signed envelope, to the control room.
+- The **security guard** stops forged envelopes whose signature does not match.
+
+> The on-screen UI is currently in Korean.
+
+## Quick start
+
+```bash
+npm install
+npm run demo      # http://127.0.0.1:4820
+```
+
+The demo simulates a running line on an in-memory DB: PRs are opened, CI runs, and merged PRs are deployed to staging. Each observation agent in the config (`agents[]`) sends **signed observations over real HTTP**, and a forged envelope arrives every 35 seconds.
+Log in to the human-check desk with `demo` / `pixel-demo-1234` to approve or reject yourself. If nobody checks for 40 seconds, `demo-qa` approves instead.
+
+## Monitor your own repository
+
+```bash
+npm install
+npm run build && npm start      # http://127.0.0.1:4820
+```
+
+Open the page and enter a GitHub repository address in the **저장소 연결** (Connect repository) panel, e.g. `https://github.com/owner/repo`. The monitor checks that the repository exists, starts collecting right away, and keeps the list across restarts.
+
+- Accepted formats: `https://github.com/owner/repo` (with or without `.git` or extra path), `github.com/owner/repo`, `git@github.com:owner/repo.git`, `owner/repo`.
+- Up to 10 repositories. Removing one hides its PRs but keeps the recorded history.
+- Public repositories work without a token (60 API requests/hour, so collection slows to every 30 minutes). Private repositories need a token with read access (see below).
+- Who can change the list: if approvers are configured (`approval.approvers`), a logged-in approver (with CSRF token); otherwise only requests made on the monitor machine itself (`localhost`). Requests must also come from an allowed Host (`approval.allowedHosts`, or `PIXEL_ALLOWED_HOSTS`) and the same Origin. This keeps an exposed monitor from being changed by anyone.
+- The connected list is stored in the database; `repos` in the config file is only the initial list for the first run.
+
+## Always-on example (macOS)
+
+All names and paths below are examples. Adapt them to your own setup.
+
+- Access: <http://127.0.0.1:4820> (to open it on a LAN or external address, add that Host to `approval.allowedHosts`)
+- Keep production settings and secrets outside the repository in `~/.config/pixel-git-monitor/` (mode 600).
+  - `monitor.config.json`: production settings. Point to it with the `PIXEL_CONFIG` environment variable. The repository's `config/monitor.config.json` is for the demo.
+  - `monitor.env`: observation agent HMAC secrets (`PIXEL_AGENT_SECRET_<ENV>`), GitHub webhook secret `PIXEL_WEBHOOK_SECRET`, `PIXEL_CONFIG`
+  - `github-token`: GitHub PAT. When empty, collection runs every 30 minutes to stay within the public API limit of 60 requests/hour; when filled, it runs every `collection.resyncMinutes`.
+- pm2: `pm2 start ecosystem.config.cjs` (reads `monitor.env` and `github-token` above and passes them as environment variables)
+- For the PAT, use a fine-grained token limited to the target repository with Read access to `Contents`, `Pull requests`, `Checks`, `Deployments` and `Metadata`. For a public repository, "Public repositories (read-only)" is enough.
+- The observation agent is a single file, `dist/agent/observer.mjs` (Node 20+), built with `npm run build:agent`. Install it on each server and keep it running with launchd.
+  - e.g. staging `~/deploy/staging/example-app`, production `~/deploy/production/example-app`
+  - Install location: `~/.local/share/pixel-git-monitor-agent/` (executable and settings), secret in `~/.config/pixel-git-monitor/agent.env` (600)
+  - Example launchd label: `com.example.pixel-agent`, log `~/Library/Logs/pixel-agent.log`
+- If the deploy folder is on an external volume (`/Volumes/...`), macOS TCC may block launchd from reading it directly with `Operation not permitted`. One workaround is to wrap the agent once in `ssh -F /dev/null localhost` so it runs with sshd's permissions.
+
+```bash
+# staging server example (after installation, launchd runs this instead)
+export PIXEL_AGENT_SECRET_STAGING=...        # same value as in the monitor's monitor.env
+node dist/agent/observer.mjs ~/.config/pixel-git-monitor/agents/agent.staging.json
+```
+
+## Architecture
+
+```
+GitHub REST (resync)          ─┐
+GitHub webhook (signed)       ─┼─→ SQLite (append-only events) ─→ verdict engine (pure functions) ─→ GET /api/* ─→ pixel factory UI
+Observation agents (signed)   ─┤
+Human check (login + CSRF)    ─┘
+```
+
+| Stage | Evidence | Pass condition |
+|---|---|---|
+| Development | PR | Merged (an open PR is "in development" and does not block the overall verdict) |
+| CI checks | check runs | All required checks in `github.checks` succeeded |
+| Staging | observation agent (otherwise GitHub deployment records) | The installed commit contains the PR's merge commit |
+| Human check | approval record | An approver OK'd a staging commit that contains the PR |
+| Production | observation agent (otherwise GitHub deployment records) | The installed commit contains the PR's merge commit |
+
+- "Contains" is decided from the order of the latest 100 commits on the default branch. Older merge commits are treated as contained.
+- If an observation is older than `freshness.observationMinutes`, that stage becomes **unknown** (observation lost).
+- A PR that reached production without a human check shows the human-check stage as **failed** (deployed to production without a check).
+
+## Signature verification
+
+**Observation agent → `POST /ingest/agent`**
+
+| Header | Value |
+|---|---|
+| `x-px-key-id` | `agents[].keyId` |
+| `x-px-timestamp` | Unix seconds |
+| `x-px-signature-256` | `sha256=` + HMAC-SHA256(secret, `${timestamp}.${body}`) |
+
+The server rejects a submission if any of the following applies, and records the reason at the signature checkpoint. Secrets and bodies are never recorded.
+- Unregistered key
+- Timestamp outside `maxClockSkewSeconds`
+- Signature mismatch (constant-time comparison)
+- Malformed body or unknown fields
+- Reporting an environment other than the one assigned to the key (a staging key cannot report production)
+- Repository not being monitored
+- `seq` not greater than the previous value (replay)
+
+**GitHub webhook → `POST /ingest/github`**
+- `X-Hub-Signature-256` is verified with the secret named by `github.webhookSecretEnv`.
+- Accepts `pull_request`, `check_run`, `deployment_status` (success only) and `push` (a push to the default branch brings the next resync forward).
+
+## Observation agent
+
+On each environment's machine, the agent only reads the installed commit of the deploy directory and reports it. The monitor never connects to those machines.
+
+```bash
+cp config/agent.example.json /etc/pixel-agent.json   # edit env, keyId, gitDir (or revisionFile)
+export PIXEL_AGENT_SECRET=$(openssl rand -hex 32)    # same value as the monitor's agents[].secretEnv
+npm run agent -- /etc/pixel-agent.json
+```
+
+Registered with launchd on each server (e.g. `com.example.pixel-agent`), the agent reports every 60 seconds and comes back automatically after a reboot once the user logs in. Check its state:
+
+```bash
+ssh <host> 'launchctl print gui/$(id -u)/com.example.pixel-agent | grep -E "state|pid"'
+```
+
+## Human-check approval
+
+1. Add an approver:
+   ```bash
+   npm run approver -- alice
+   ```
+   The password must be at least 12 characters. Put the printed JSON into `approval.approvers`.
+2. After actually trying the build on staging, the approver presses OK or Reject (reason required) at the **human-check desk** on screen.
+3. The server records the decision only if the requested SHA equals **the staging install SHA currently confirmed by a signed observation**. Approvals pressed on a stale screen are rejected.
+
+Security:
+- Passwords are hashed with scrypt. More than 5 failed logins within 10 minutes locks the account.
+- Session cookies are HttpOnly and SameSite=Strict.
+- Approval requests check the CSRF token, Origin and Host (`approval.allowedHosts`, default `127.0.0.1:<port>` and `localhost:<port>`).
+
+## Environment variables
+
+```bash
+export PIXEL_GITHUB_TOKEN=ghp_xxxx                    # optional — token value or a file path; without it, public API at 60 requests/hour
+export PIXEL_WEBHOOK_SECRET=...                        # when using the webhook
+export PIXEL_AGENT_SECRET_STAGING=...                  # agents[].secretEnv
+export PIXEL_AGENT_SECRET_PRODUCTION=...
+export PIXEL_CONFIG=~/.config/pixel-git-monitor/monitor.config.json   # optional — settings outside the repository
+export PIXEL_ALLOWED_HOSTS=192.0.2.10:4820             # optional — extra Hosts allowed to change state
+npm run build && npm start
+```
+
+## Screen design
+
+- **"Look here" strip**: gathers only failures, pending human checks, unknowns, lost observations, signature rejections in the last 10 minutes and delayed GitHub collection (over twice the interval) at the top. Clicking an item jumps to that PR or panel.
+- **Pixel factory canvas**: drawn at a native 512×288 resolution and scaled only by integer factors of device pixels, so dots stay the same size. All sprites (characters, machines, props) are drawn in code with no external assets (`src/web/pixel/`). The look is inspired by the 3/4 top-down office style of pixel-agents.
+- **Mobile**: when the screen is narrower than 512px, the canvas stays at 1× and scrolls sideways, automatically scrolling to a station with a problem. Tapping a box pins its PR details. The PR table turns into cards (title + 5 stage chips) and touch targets are at least 44px.
+- **Ordering**: counters and the PR table show what needs attention first (failed → unknown → awaiting human check → in progress → done). Completed PRs are collapsed.
+- **Accessibility**: text colors meet WCAG AA (4.5:1) on the dark background. Canvas content is also provided as a screen-reader summary (`aria-live`). Respects `prefers-reduced-motion`.
+- **Font**: [Galmuri](https://github.com/quiple/galmuri) (SIL Open Font License 1.1, `src/web/public/fonts/Galmuri-OFL.txt`).
+
+## Configuration (`config/monitor.config.json`)
+
+| Key | Description |
+|---|---|
+| `repos` | Initial repositories for the first run (`owner/repo`). May be empty — connect repositories from the screen |
+| `environments` | Environments with dev, staging and production roles (exactly one per role) |
+| `github.tokenEnv` / `webhookSecretEnv` | Names of the token / webhook secret environment variables |
+| `github.checks` | Names of required CI checks |
+| `agents[]` | Observation keys: `keyId`, the `env` it may report, secret environment variable `secretEnv` |
+| `approval` | `enabled`, the `env` to check, `approvers[]`, `allowedHosts` |
+| `freshness` | Observation freshness (minutes), signature timestamp tolerance (seconds) |
+| `collection` | Resync interval (minutes), PRs per repository |
+| `ui.refreshSeconds` | Screen refresh interval (seconds) |
+
+## Tests
+
+```bash
+npm test          # 52 tests: verdict engine · signature verification · webhook · observation agent · human check · repository connection
+npm run typecheck
+```
+
+## Known limitations (MVP)
+
+- The human check targets a single staging install SHA of the first repository. Approving several repositories separately needs a target-selection UI.
+- Sessions and failed-login records live only in memory, so restarting the server requires logging in again.
+- Signature checkpoint statistics count only since the server started.

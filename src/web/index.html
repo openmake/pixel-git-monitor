@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Pixel Git Monitor — 공장</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Crect width='8' height='8' fill='%231a1c2c'/%3E%3Crect x='1' y='3' width='6' height='4' fill='%2329366f'/%3E%3Crect x='2' y='1' width='1' height='2' fill='%2394b0c2'/%3E%3Crect x='5' y='4' width='1' height='1' fill='%2338b764'/%3E%3Crect x='2' y='4' width='2' height='2' fill='%23b07c48'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div id="app">
+    <header class="factory-header">
+      <h1 class="pixel-title"><span id="title">Pixel Git Monitor</span></h1>
+      <div class="header-meta">
+        <span id="demoChip" class="meta-chip demo" hidden>데모</span>
+        <span id="lastSync" class="meta-chip">동기화 대기 중…</span>
+        <span id="prCount" class="meta-chip">PR 0</span>
+      </div>
+    </header>
+
+    <main>
+      <!-- 주의 필요: 지금 사람이 손댈 곳 -->
+      <nav class="attention" id="attention" aria-label="지금 볼 곳"></nav>
+      <p class="sr-only" id="srSummary" aria-live="polite"></p>
+
+      <!-- 공장 전경 — 픽셀 아트 캔버스 -->
+      <section class="factory-floor" id="factoryFloor" aria-label="공장 라인 현황">
+        <canvas id="factoryCanvas" role="img" aria-label="PR 상자가 개발부터 운영까지 흘러가는 픽셀 공장 (요약은 아래 글로 제공)"></canvas>
+        <div id="tooltip" class="tooltip" hidden></div>
+      </section>
+
+      <p class="scroll-hint" aria-hidden="true">← 공장을 좌우로 밀어서 보세요 · 상자를 탭하면 PR 정보 →</p>
+      <div class="legend" aria-hidden="true">
+        <span><i class="run"></i>진행 중</span>
+        <span><i class="wait"></i>대기</span>
+        <span><i class="fail"></i>실패</span>
+        <span><i class="unknown"></i>확인 불가</span>
+        <span><i class="pass"></i>정상</span>
+        <span class="legend-note">상자 꼬리표 = #PR 번호(색이 상태) · 드론 = 서명된 설치 보고 · 경비원 = 위조 봉투 차단 · 상자를 가리키면 PR 정보</span>
+      </div>
+
+      <!-- 카운터 -->
+      <section class="counters" id="counters" aria-label="PR 상태별 개수"></section>
+
+      <div class="panels">
+        <!-- 감시할 저장소 연결 -->
+        <section class="panel" id="repoPanel" aria-labelledby="repoTitle">
+          <h2 class="panel-title" id="repoTitle">저장소 연결</h2>
+          <div id="repoBody"></div>
+        </section>
+
+        <!-- 사람 확인 승인 데스크 -->
+        <section class="panel" id="approvalPanel" aria-labelledby="approvalTitle">
+          <h2 class="panel-title" id="approvalTitle">사람 확인 데스크</h2>
+          <div id="approvalBody"></div>
+        </section>
+
+        <!-- 환경 관측 -->
+        <section class="panel" id="envPanel" aria-labelledby="envTitle">
+          <h2 class="panel-title" id="envTitle">환경 관측</h2>
+          <div id="envList"></div>
+        </section>
+
+        <!-- 서명 검사대 -->
+        <section class="panel" id="secPanel" aria-labelledby="secTitle">
+          <h2 class="panel-title" id="secTitle">서명 검사대</h2>
+          <div id="securityList"></div>
+        </section>
+      </div>
+
+      <!-- PR 목록 (컨베이어 벨트) -->
+      <section class="conveyor">
+        <h2 class="section-title">PR 흐름</h2>
+        <div class="conveyor-belt" id="prList"></div>
+      </section>
+    </main>
+  </div>
+  <script type="module" src="./main.ts"></script>
+</body>
+</html>

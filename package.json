@@ -1,0 +1,30 @@
+{
+  "name": "pixel-git-monitor",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -k npm:dev:server npm:dev:web",
+    "dev:server": "tsx watch src/server/index.ts",
+    "dev:web": "vite",
+    "build": "vite build",
+    "start": "tsx src/server/index.ts",
+    "demo": "vite build && tsx scripts/demo.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "agent": "tsx src/agent/observer.ts",
+    "build:agent": "esbuild src/agent/observer.ts --bundle --platform=node --format=esm --target=node20 --outfile=dist/agent/observer.mjs",
+    "approver": "tsx scripts/approver.ts"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/node": "^24.0.0",
+    "concurrently": "^9.1.0",
+    "tsx": "~4.20.6",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.0",
+    "vitest": "^3.2.7"
+  }
+}

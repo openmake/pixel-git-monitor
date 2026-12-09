@@ -1,0 +1,13 @@
+{
+  "monitorUrl": "http://monitor.example.com:4820",
+  "env": "staging",
+  "keyId": "staging-agent",
+  "secretEnv": "PIXEL_AGENT_SECRET_STAGING",
+  "intervalSeconds": 60,
+  "targets": [
+    {
+      "repo": "example-org/example-app",
+      "gitDir": "~/deploy/staging/example-app"
+    }
+  ]
+}

@@ -1,0 +1,152 @@
+import express from 'express'
+import { existsSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import type { MatrixResponse, MetaResponse } from '../shared/types'
+import { createApprovalDesk } from './approval'
+import type { MonitorConfig } from './config'
+import type { Store, StoredEvent } from './db'
+import { buildFacts, evaluate } from './engine'
+import { createIngestRouter, createSecurityLog, type SecurityLog } from './ingest'
+import { createReposRouter } from './repos'
+import type { GithubReader } from './resync'
+
+export interface AppOptions {
+  config: MonitorConfig
+  store: Store
+  now?: () => Date
+  webDir?: string
+  /** 사람 확인 요청의 Host 기본 허용 목록에 쓴다 */
+  port?: number
+  security?: SecurityLog
+  secret?: (envName: string) => string | undefined
+  onPush?: (repo: string) => void
+  /** 화면에서 저장소를 연결할 때 존재를 확인한다. 없으면(데모) 연결할 수 없다 */
+  reader?: GithubReader
+  /** 저장소를 새로 연결했을 때 (곧바로 수집을 시작한다) */
+  onRepoAdded?: (repo: string) => void
+  /** 서버 컴퓨터에서 온 요청인지 (테스트에서 바꾼다) */
+  isLocalRequest?: (req: express.Request) => boolean
+}
+
+const projectRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
+
+export function createApp(opts: AppOptions): express.Express {
+  const { config, store } = opts
+  const now = opts.now ?? (() => new Date())
+  const security = opts.security ?? createSecurityLog()
+
+  // 이벤트 캐시 — 새 이벤트만 읽어 추가
+  let cachedEvents: StoredEvent[] = []
+  let lastId = 0
+  const events = (): StoredEvent[] => {
+    const fresh = store.listEventsAfter(lastId)
+    if (fresh.length) {
+      for (const e of fresh) lastId = Math.max(lastId, e.id)
+      cachedEvents = [...cachedEvents, ...fresh].sort((a, b) => a.occurredAt < b.occurredAt ? -1 : a.occurredAt > b.occurredAt ? 1 : a.id - b.id)
+    }
+    return cachedEvents
+  }
+
+  // 판정 캐시 — 이벤트가 늘었거나 신선도 경계를 넘을 수 있으니 10초마다 다시 계산한다
+  let judgmentCache: { version: string; at: number; result: ReturnType<typeof evaluate> } | null = null
+  const judge = () => {
+    const v = store.version()
+    const t = now().getTime()
+    if (judgmentCache?.version !== v || t - judgmentCache.at > 10_000) {
+      const facts = buildFacts(events(), config)
+      judgmentCache = { version: v, at: t, result: evaluate({ facts, config, now: now().toISOString() }) }
+    }
+    return judgmentCache.result
+  }
+
+  const desk = createApprovalDesk({
+    config,
+    store,
+    now,
+    environments: () => judge().environments,
+    approvals: () => judge().approvals,
+    port: opts.port ?? 4820,
+  })
+
+  const app = express()
+  app.disable('x-powered-by')
+  app.set('trust proxy', false)
+
+  app.use((_req, res, next) => {
+    res.set({
+      'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; form-action 'self'",
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'same-origin',
+    })
+    next()
+  })
+
+  // 서명된 수신 경로 (본문 원본으로 서명을 검증해야 하므로 JSON 파서보다 먼저)
+  app.use('/ingest', createIngestRouter({ config, store, security, now, secret: opts.secret, onPush: opts.onPush }))
+
+  const api = express.Router()
+  api.use((_req, res, next) => {
+    res.set('Cache-Control', 'no-store')
+    next()
+  })
+
+  api.get('/health', (_req, res) => {
+    res.json({ ok: true, generatedAt: now().toISOString() })
+  })
+
+  api.get('/meta', (_req, res) => {
+    const meta: MetaResponse = {
+      title: config.title,
+      demo: store.getMeta('demo') === 'true',
+      stages: config.glossary.stages,
+      refreshSeconds: config.ui.refreshSeconds,
+      resyncMinutes: config.collection.resyncMinutes,
+      repos: config.repos,
+    }
+    res.json(meta)
+  })
+
+  api.get('/matrix', (req, res) => {
+    const out = judge()
+    const runs = store.listCollectionRuns()
+    const body: MatrixResponse = {
+      generatedAt: now().toISOString(),
+      rows: out.rows,
+      counts: out.counts,
+      environments: out.environments,
+      collection: config.repos.map((repo) => {
+        const r = runs.filter((x) => x.repo === repo).at(-1)
+        return { repo, lastRunAt: r?.at ?? null, ok: r ? r.ok : null, error: r?.error ?? null }
+      }),
+      factory: out.factory,
+      security: security.status(),
+      approval: config.approval.enabled
+        ? desk.status(req)
+        : { enabled: false, env: config.approval.env, target: null, decided: null, recent: [], session: null },
+    }
+    res.json(body)
+  })
+
+  api.use('/approval', desk.router)
+  api.use('/repos', createReposRouter({
+    config,
+    store,
+    desk,
+    reader: opts.reader,
+    isLocal: opts.isLocalRequest,
+    onAdded: opts.onRepoAdded,
+    onChanged: () => { judgmentCache = null },
+  }))
+
+  api.use((_req, res) => {
+    res.status(404).json({ error: '없는 경로' })
+  })
+  app.use('/api', api)
+
+  // 정적 파일 (빌드된 웹)
+  const webDir = opts.webDir ?? join(projectRoot, 'dist', 'web')
+  if (existsSync(webDir)) app.use(express.static(webDir, { index: 'index.html' }))
+
+  return app
+}

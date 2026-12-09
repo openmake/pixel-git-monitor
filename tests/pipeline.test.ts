@@ -1,0 +1,89 @@
+import { describe, expect, it } from 'vitest'
+import { openStore } from '../src/server/db'
+import { buildFacts, evaluate, includesCommit } from '../src/server/engine'
+import { REPO, sha, testConfig } from './helpers'
+
+const NOW = '2026-11-28T00:10:00.000Z'
+const T = '2026-11-28T00:08:00.000Z'
+
+function line(opts: { staging?: string; production?: string; approval?: { sha: string; decision: 'ok' | 'ng' }; observedAt?: string; approvalOn?: boolean }) {
+  const config = testConfig(opts.approvalOn === false ? {} : { approval: { enabled: true, env: 'staging', approvers: [] } })
+  const store = openStore(':memory:')
+  const ev = (type: string, payload: unknown, extra: Partial<{ actor: string; at: string }> = {}) => store.insertEvent({
+    source: 'resync', dedupKey: `${type}:${Math.random()}`, type, actor: extra.actor ?? null, repo: REPO,
+    occurredAt: extra.at ?? T, receivedAt: T, payload: JSON.stringify(payload),
+  })
+  // 기본 브랜치: c(최신) → b(PR 병합) → a
+  ev('main_commits', { shas: [sha('c'), sha('b'), sha('a')] })
+  ev('pull_request', { number: 1, title: 'PR', user: { login: 'u' }, head: { ref: 'x', sha: sha('9') }, state: 'closed', merged_at: T, merge_commit_sha: sha('b'), updated_at: T })
+  ev('check_run', { id: 1, name: 'ci', status: 'completed', conclusion: 'success', pr_number: 1, pr_sha: sha('9') })
+  const at = opts.observedAt ?? T
+  if (opts.staging) ev('observation', { env: 'staging', sha: opts.staging, key_id: 'stg-key' }, { at })
+  if (opts.production) ev('observation', { env: 'production', sha: opts.production, key_id: 'prod-key' }, { at })
+  if (opts.approval) ev('approval', { env: 'staging', ...opts.approval, comment: null }, { actor: 'alice' })
+  const out = evaluate({ facts: buildFacts(store.listEvents(), config), config, now: NOW })
+  return out.rows[0]!
+}
+
+const statusOf = (row: ReturnType<typeof line>) => Object.fromEntries(row.cells.map((c) => [c.stage, c.status]))
+
+describe('커밋 포함 판정', () => {
+  it('기본 브랜치 순서로 포함 여부를 판단한다', () => {
+    const order = new Map([[REPO, new Map([[sha('c'), 0], [sha('b'), 1], [sha('a'), 2]])]])
+    expect(includesCommit(order, REPO, sha('c'), sha('b'))).toBe(true)
+    expect(includesCommit(order, REPO, sha('a'), sha('b'))).toBe(false)
+    expect(includesCommit(order, REPO, sha('e'), sha('b'))).toBeNull()
+  })
+})
+
+describe('공장 라인 판정 (관측 → 사람 확인 → 운영)', () => {
+  it('staging 관측이 없으면 확인 불가', () => {
+    const row = line({})
+    expect(statusOf(row).staging).toBe('unknown')
+    expect(row.overall).toBe('unknown')
+  })
+
+  it('staging에 병합 전 커밋이 깔려 있으면 배포 대기', () => {
+    const row = line({ staging: sha('a'), production: sha('a') })
+    expect(statusOf(row).staging).toBe('wait')
+    expect(row.station).toBe('staging')
+  })
+
+  it('staging 설치 후 사람 확인 대기', () => {
+    const row = line({ staging: sha('c'), production: sha('a') })
+    expect(statusOf(row)).toMatchObject({ staging: 'pass', verify: 'wait', production: 'na' })
+    expect(row.station).toBe('verify')
+  })
+
+  it('반려되면 실패', () => {
+    const row = line({ staging: sha('c'), production: sha('a'), approval: { sha: sha('c'), decision: 'ng' } })
+    expect(statusOf(row).verify).toBe('fail')
+    expect(row.overall).toBe('fail')
+  })
+
+  it('확인 후 운영 출하 대기 → 운영 설치되면 완료', () => {
+    const waiting = line({ staging: sha('c'), production: sha('a'), approval: { sha: sha('c'), decision: 'ok' } })
+    expect(statusOf(waiting)).toMatchObject({ verify: 'pass', production: 'wait' })
+    expect(waiting.station).toBe('production')
+    const done = line({ staging: sha('c'), production: sha('c'), approval: { sha: sha('c'), decision: 'ok' } })
+    expect(done.overall).toBe('done')
+    expect(done.station).toBeNull()
+  })
+
+  it('사람 확인 없이 운영에 나가면 실패로 표시한다', () => {
+    const row = line({ staging: sha('c'), production: sha('c') })
+    expect(statusOf(row).verify).toBe('fail')
+  })
+
+  it('관측이 끊기면 확인 불가', () => {
+    const row = line({ staging: sha('c'), production: sha('c'), approval: { sha: sha('c'), decision: 'ok' }, observedAt: '2026-11-27T23:00:00.000Z' })
+    expect(statusOf(row).staging).toBe('unknown')
+    expect(row.overall).toBe('unknown')
+  })
+
+  it('사람 확인을 끄면 그 단계는 생략된다', () => {
+    const row = line({ staging: sha('c'), production: sha('c'), approvalOn: false })
+    expect(statusOf(row).verify).toBe('na')
+    expect(row.overall).toBe('done')
+  })
+})

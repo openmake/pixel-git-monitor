@@ -1,0 +1,133 @@
+{
+  "title": "Pixel Git Monitor",
+  "repos": [],
+  "environments": [
+    {
+      "key": "local",
+      "role": "dev",
+      "host": "local"
+    },
+    {
+      "key": "staging",
+      "role": "staging",
+      "host": "staging"
+    },
+    {
+      "key": "online",
+      "role": "production",
+      "host": "online"
+    }
+  ],
+  "github": {
+    "tokenEnv": "PIXEL_GITHUB_TOKEN",
+    "apiBaseUrl": "https://api.github.com",
+    "checks": [
+      "CI"
+    ],
+    "automation": {
+      "authors": [
+        "github-actions[bot]",
+        "dependabot[bot]"
+      ],
+      "branches": [
+        "release-please--*",
+        "dependabot/*"
+      ]
+    },
+    "webhookSecretEnv": "PIXEL_WEBHOOK_SECRET"
+  },
+  "agents": [
+    {
+      "keyId": "local-agent",
+      "env": "local",
+      "secretEnv": "PIXEL_AGENT_SECRET_LOCAL"
+    },
+    {
+      "keyId": "staging-agent",
+      "env": "staging",
+      "secretEnv": "PIXEL_AGENT_SECRET_STAGING"
+    },
+    {
+      "keyId": "online-agent",
+      "env": "online",
+      "secretEnv": "PIXEL_AGENT_SECRET_ONLINE"
+    }
+  ],
+  "approval": {
+    "enabled": false,
+    "env": "staging",
+    "approvers": [],
+    "allowedHosts": [
+      "127.0.0.1:4820",
+      "localhost:4820"
+    ]
+  },
+  "freshness": {
+    "observationMinutes": 5,
+    "maxClockSkewSeconds": 300
+  },
+  "collection": {
+    "resyncMinutes": 3,
+    "pullsPerRepo": 30
+  },
+  "ui": {
+    "refreshSeconds": 30
+  },
+  "glossary": {
+    "stages": [
+      {
+        "key": "dev",
+        "label": "개발"
+      },
+      {
+        "key": "ci",
+        "label": "CI 검사"
+      },
+      {
+        "key": "staging",
+        "label": "Staging"
+      },
+      {
+        "key": "verify",
+        "label": "사람 확인"
+      },
+      {
+        "key": "production",
+        "label": "운영"
+      }
+    ],
+    "cell": {
+      "pass": {
+        "label": "통과",
+        "icon": "✓"
+      },
+      "fail": {
+        "label": "실패",
+        "icon": "✕"
+      },
+      "run": {
+        "label": "진행 중",
+        "icon": "⚙"
+      },
+      "wait": {
+        "label": "대기",
+        "icon": "…"
+      },
+      "unknown": {
+        "label": "알 수 없음",
+        "icon": "?"
+      },
+      "na": {
+        "label": "미판정",
+        "icon": "–"
+      }
+    },
+    "overall": {
+      "fail": "실패",
+      "run": "진행 중",
+      "wait": "검증 대기",
+      "unknown": "확인 불가",
+      "done": "완료"
+    }
+  }
+}
