@@ -1,5 +1,7 @@
 # Pixel Git Monitor
 
+[![Release](https://img.shields.io/github/v/release/openmake/pixel-git-monitor)](https://github.com/openmake/pixel-git-monitor/releases/latest)
+
 **English** | [한국어](README.ko.md)
 
 ![Pixel Git Monitor demo screen](docs/screenshot.png)
