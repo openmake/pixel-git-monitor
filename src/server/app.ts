@@ -16,7 +16,7 @@ export interface AppOptions {
   store: Store
   now?: () => Date
   webDir?: string
-  /** 사람 확인 요청의 Host 기본 허용 목록에 쓴다 */
+  /** 상태를 바꾸는 요청(승인·저장소 연결)의 Host 기본 허용 목록에 쓴다 */
   port?: number
   security?: SecurityLog
   secret?: (envName: string) => string | undefined

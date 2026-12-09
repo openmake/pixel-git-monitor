@@ -309,20 +309,24 @@ export function evaluate(opts: { facts: Facts; config: MonitorConfig; now: strin
       production = envCell('production', envOf(prodEnv), pr, facts, label('production'))
 
       if (!config.approval.enabled) {
-        verify = NA('verify', '확인 생략')
+        // 자동 검증: 병합 커밋이 staging에 설치된 것이 서명된 관측으로 확인되면 자동으로 통과한다
+        if (staging.status === 'pass') verify = { stage: 'verify', status: 'pass', text: '자동 검증 통과', sha: staging.sha }
+        else if (staging.status === 'unknown') verify = { stage: 'verify', status: 'unknown', text: '검증 불가 (staging 확인 불가)', sha: null }
+        else if (production.status === 'pass') verify = NA('verify', 'staging 거치지 않음')
+        else verify = { stage: 'verify', status: 'wait', text: '검증 대기 (staging 설치 전)', sha: null }
       } else {
         const covering = facts.approvals.filter((a) =>
           a.repo === pr.repo && a.env === config.approval.env && pr.mergeSha && includesCommit(facts.commits, pr.repo, a.sha, pr.mergeSha) === true)
         const ok = covering.find((a) => a.decision === 'ok')
         const last = covering.at(-1)
-        if (ok) verify = { stage: 'verify', status: 'pass', text: `확인 완료 · ${ok.actor}`, sha: ok.sha }
-        else if (production.status === 'pass') verify = { stage: 'verify', status: 'fail', text: '확인 없이 운영 배포', sha: null }
+        if (ok) verify = { stage: 'verify', status: 'pass', text: `승인 완료 · ${ok.actor}`, sha: ok.sha }
+        else if (production.status === 'pass') verify = { stage: 'verify', status: 'fail', text: '승인 없이 운영 배포', sha: null }
         else if (last?.decision === 'ng') verify = { stage: 'verify', status: 'fail', text: `반려 · ${last.actor}`, sha: last.sha }
-        else if (staging.status === 'pass') verify = { stage: 'verify', status: 'wait', text: '사람 확인 대기', sha: null }
+        else if (staging.status === 'pass') verify = { stage: 'verify', status: 'wait', text: '승인 대기', sha: null }
         else verify = NA('verify', 'staging 대기')
       }
-      // 확인 전이면 운영 '배포 대기'는 아직 해당 없음으로 둔다
-      if (config.approval.enabled && verify.status !== 'pass' && production.status === 'wait') production = NA('production', '확인 대기', production.sha)
+      // 수동 승인 전이면 운영 '배포 대기'는 아직 해당 없음으로 둔다
+      if (config.approval.enabled && verify.status !== 'pass' && production.status === 'wait') production = NA('production', '승인 대기', production.sha)
     }
 
     const cells: Cell[] = [dev, ci, staging, verify, production]

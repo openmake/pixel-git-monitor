@@ -2,7 +2,7 @@
 
 export type CellStatus = 'pass' | 'fail' | 'run' | 'wait' | 'unknown' | 'na'
 export type Overall = 'fail' | 'unknown' | 'run' | 'wait' | 'done'
-/** 공장 라인 순서: 개발 → CI 검사 → Staging 설치 → 사람 확인 → 운영 출하 */
+/** 공장 라인 순서: 개발 → CI 검사 → Staging 설치 → 검증(자동) → 운영 출하 */
 export type StageKey = 'dev' | 'ci' | 'staging' | 'verify' | 'production'
 export type EnvRole = 'dev' | 'staging' | 'production'
 

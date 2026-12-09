@@ -63,7 +63,7 @@ export function machine(accent: string, variant: number): Sprite {
   }))
 }
 
-/** 지붕 장치 (윗면 x 19~35 빈자리. 드론이 내려앉는 Staging·운영은 x 24~35): 개발=프레스 램, CI=검사 렌즈, Staging=톱니, 사람 확인=도장, 운영=바코드 라벨 */
+/** 지붕 장치 (윗면 x 19~35 빈자리. 드론이 내려앉는 Staging·운영은 x 24~35): 개발=프레스 램, CI=검사 렌즈, Staging=톱니, 검증=도장, 운영=바코드 라벨 */
 function machineCrown(p: Painter, variant: number) {
   switch (variant) {
     case 0: // 프레스: 가로대 + 피스톤
@@ -105,7 +105,7 @@ function machineCrown(p: Painter, variant: number) {
   }
 }
 
-/** 상태 아이콘 5×5 — 실패 ✕, 사람 확인 대기 ‖, 확인 불가 ?, 관측 끊김 ⊘ (모양과 색을 함께 바꾼다) */
+/** 상태 아이콘 5×5 — 실패 ✕, 검증 대기 ‖, 확인 불가 ?, 관측 끊김 ⊘ (모양과 색을 함께 바꾼다) */
 export type StatusIconKind = 'fail' | 'wait' | 'unknown' | 'offline'
 const ICON: Record<StatusIconKind, [string, string[]]> = {
   fail: [PAL.red, ['10001', '01010', '00100', '01010', '10001']],

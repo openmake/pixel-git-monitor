@@ -25,7 +25,7 @@ export interface ApproverConfig {
 
 export interface ApprovalConfig {
   enabled: boolean
-  /** 사람이 확인하는 환경 (보통 staging) */
+  /** 수동 승인 대상 환경 (보통 staging). enabled가 false면 검증 단계는 자동으로 진행한다 */
   env: string
   approvers: ApproverConfig[]
   /** 승인 요청을 받을 Host 헤더 목록 (DNS 리바인딩 방지). 비우면 127.0.0.1·localhost:포트만 */

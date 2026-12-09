@@ -1,4 +1,4 @@
-// 사람 확인 승인 데스크: 로그인한 승인자가 staging에 '지금 설치된' SHA를 직접 써 보고 OK/NG를 누른다.
+// 수동 승인 데스크 (approval.enabled일 때만 — 기본은 자동 검증): 로그인한 승인자가 staging에 '지금 설치된' SHA를 직접 써 보고 OK/NG를 누른다.
 // 서버는 요청의 SHA가 서명된 관측으로 확인된 현재 설치 SHA와 같을 때만 기록한다 (오래된 화면에서 누른 승인을 막는다).
 // 쿠키 세션(HttpOnly·SameSite=Strict) + CSRF 토큰 + Origin·Host 검사로 다른 사이트에서 대신 누르는 것을 막는다.
 import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
@@ -135,7 +135,7 @@ export function createApprovalDesk(deps: ApprovalDeps): ApprovalDesk {
   const router = express.Router()
   router.use(express.json({ limit: '4kb' }))
   router.use((_req, res, next) => {
-    if (!config.approval.enabled) return void res.status(404).json({ error: '사람 확인이 꺼져 있음' })
+    if (!config.approval.enabled) return void res.status(404).json({ error: '수동 승인이 꺼져 있음 (자동 검증 사용 중)' })
     next()
   })
 

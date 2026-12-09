@@ -33,7 +33,7 @@ function ago(iso: string | null): string {
 
 /** 상태 아이콘·이름 한 벌 — 표·카운터·주의 띠에서 같이 쓴다 */
 const STATUS_ICON: Record<string, string> = { pass: '✓', done: '✓', fail: '✕', run: '⚙', wait: '…', unknown: '?', na: '–' }
-const STAGE_SHORT: Record<string, string> = { dev: '개발', ci: 'CI', staging: 'STG', verify: '확인', production: '운영' }
+const STAGE_SHORT: Record<string, string> = { dev: '개발', ci: 'CI', staging: 'STG', verify: '검증', production: '운영' }
 
 // ---- 공장 캔버스 ----
 
@@ -122,7 +122,7 @@ function attentionItems(d: MatrixResponse): Attention[] {
 
   const verifying = d.rows.filter((r) => r.station === 'verify')
   const a = d.approval
-  if (a.enabled && a.target && !a.decided) items.push({ cls: 'wait', text: `… 사람 확인 대기 · ${a.env} ${short(a.target.sha)}${verifying.length ? ` (PR ${verifying.length}건)` : ''}`, href: '#approvalPanel' })
+  if (a.enabled && a.target && !a.decided) items.push({ cls: 'wait', text: `… 승인 대기 · ${a.env} ${short(a.target.sha)}${verifying.length ? ` (PR ${verifying.length}건)` : ''}`, href: '#approvalPanel' })
 
   const unknown = d.rows.filter((r) => r.overall === 'unknown')
   if (unknown.length) items.push({ cls: 'unknown', text: `? 확인 불가 ${unknown.length}건 · #${unknown[0]!.number}`, href: `#pr-${unknown[0]!.number}` })
@@ -269,7 +269,7 @@ function renderSecurity(container: HTMLElement, sec: SecurityStatus) {
     <ul class="sec-list">${rows || '<li class="dim sec-empty">아직 받은 제출이 없습니다</li>'}</ul>`
 }
 
-// ---- 사람 확인 데스크 ----
+// ---- 승인 데스크 (approval.enabled일 때만 보인다) ----
 
 let approvalBusy = false
 let approvalKey = ''
@@ -295,7 +295,7 @@ function renderApproval(container: HTMLElement, a: ApprovalStatus) {
       <div><span class="dim">${esc(a.env)}에 설치된 커밋</span> <code>${t ? short(t.sha) : '—'}</code> ${t ? (t.fresh ? '<span class="dim">서명 관측됨</span>' : '<span class="bad">관측 끊김</span>') : '<span class="bad">관측 없음</span>'}</div>
       <div class="approval-state ${decided ? (decided.decision === 'ok' ? 'ok' : 'bad') : 'waiting'}">${decided
         ? `${decided.decision === 'ok' ? '✓ 확인 완료' : '✕ 반려'} · ${esc(decided.actor)} · ${clock(decided.at)}${decided.comment ? ` — ${esc(decided.comment)}` : ''}`
-        : '… 이 커밋은 아직 사람이 확인하지 않았습니다'}</div>
+        : '… 이 커밋은 아직 승인되지 않았습니다'}</div>
     </div>`
 
   if (!a.session) {

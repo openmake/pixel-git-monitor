@@ -233,7 +233,7 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
     }
     prevRejected = rejected
 
-    // 사람 확인 결과: 도장 쾅
+    // 수동 승인 결과(승인을 켰을 때만): 도장 쾅
     const d = next.approval.decided
     const sig = d ? `${d.sha}|${d.decision}|${d.at}` : null
     if (!first && sig && sig !== prevDecision) {
@@ -291,7 +291,7 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
         w.timer = 120 + Math.random() * 140
       }
       if (s && s.unknownCount > 0 && Math.random() < 0.4) w.bubble = { text: '?', color: PAL.gray, ttl: 100 }
-      if (w.stage === 'verify' && Math.random() < 0.6) w.bubble = { text: '확인 대기…', color: '#a0700f', ttl: 130 }
+      if (w.stage === 'verify' && Math.random() < 0.6) w.bubble = { text: '검증 대기…', color: '#a0700f', ttl: 130 }
       return
     }
     // 일이 없으면 자리로 돌아가 졸다가, 가끔 기지개를 켜고 한 바퀴 돈다
@@ -498,7 +498,7 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
         : s.runCount > 0 ? s.runCount
         : s.count
       text(s ? String(n) : '-', mx + 8, my + 16, color, F11B)
-      // 상태 모양 아이콘 (LCD 오른쪽 위): 실패 ✕ / 확인 불가 ? / 오프라인 ⊘ / 사람 확인 대기 ‖
+      // 상태 모양 아이콘 (LCD 오른쪽 위): 실패 ✕ / 확인 불가 ? / 오프라인 ⊘ / 검증 대기 ‖
       const icon: StatusIconKind | null = !s ? 'offline' : s.failCount ? 'fail' : s.unknownCount ? 'unknown'
         : k === 'verify' && s.count ? 'wait' : null
       // 대기 아이콘(‖)이 뜬 기계는 글자도 '대기'로 맞춘다 (실패·확인 불가가 먼저)
@@ -871,7 +871,7 @@ function renderBackground(): HTMLCanvasElement {
   // 스테이션: 간판 · 기계 · 책상
   STAGE_KEYS.forEach((k, i) => {
     const x = colX(i)
-    const name = { dev: '개발', ci: 'CI 검사', staging: 'Staging', verify: '사람 확인', production: '운영' }[k]
+    const name = { dev: '개발', ci: 'CI 검사', staging: 'Staging', verify: '검증', production: '운영' }[k]
     const accent = ACCENT[i]!
     // 라틴 문자가 든 이름만 Galmuri11 (Galmuri9에서는 'CI'가 붙어 보인다), 한글은 Galmuri9로 폭을 아낀다
     const font = /[A-Za-z]/.test(name) ? F11 : F9

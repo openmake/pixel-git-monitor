@@ -36,7 +36,7 @@ describe('커밋 포함 판정', () => {
   })
 })
 
-describe('공장 라인 판정 (관측 → 사람 확인 → 운영)', () => {
+describe('공장 라인 판정 — 수동 승인 모드 (approval.enabled)', () => {
   it('staging 관측이 없으면 확인 불가', () => {
     const row = line({})
     expect(statusOf(row).staging).toBe('unknown')
@@ -49,7 +49,7 @@ describe('공장 라인 판정 (관측 → 사람 확인 → 운영)', () => {
     expect(row.station).toBe('staging')
   })
 
-  it('staging 설치 후 사람 확인 대기', () => {
+  it('staging 설치 후 승인 대기', () => {
     const row = line({ staging: sha('c'), production: sha('a') })
     expect(statusOf(row)).toMatchObject({ staging: 'pass', verify: 'wait', production: 'na' })
     expect(row.station).toBe('verify')
@@ -61,7 +61,7 @@ describe('공장 라인 판정 (관측 → 사람 확인 → 운영)', () => {
     expect(row.overall).toBe('fail')
   })
 
-  it('확인 후 운영 출하 대기 → 운영 설치되면 완료', () => {
+  it('승인 후 운영 출하 대기 → 운영 설치되면 완료', () => {
     const waiting = line({ staging: sha('c'), production: sha('a'), approval: { sha: sha('c'), decision: 'ok' } })
     expect(statusOf(waiting)).toMatchObject({ verify: 'pass', production: 'wait' })
     expect(waiting.station).toBe('production')
@@ -70,7 +70,7 @@ describe('공장 라인 판정 (관측 → 사람 확인 → 운영)', () => {
     expect(done.station).toBeNull()
   })
 
-  it('사람 확인 없이 운영에 나가면 실패로 표시한다', () => {
+  it('승인 없이 운영에 나가면 실패로 표시한다', () => {
     const row = line({ staging: sha('c'), production: sha('c') })
     expect(statusOf(row).verify).toBe('fail')
   })
@@ -81,9 +81,35 @@ describe('공장 라인 판정 (관측 → 사람 확인 → 운영)', () => {
     expect(row.overall).toBe('unknown')
   })
 
-  it('사람 확인을 끄면 그 단계는 생략된다', () => {
+})
+
+describe('공장 라인 판정 — 자동 검증 (기본)', () => {
+  it('staging에 설치된 것이 관측되면 검증을 자동으로 통과하고 운영 배포를 기다린다', () => {
+    const row = line({ staging: sha('c'), production: sha('a'), approvalOn: false })
+    expect(statusOf(row)).toMatchObject({ staging: 'pass', verify: 'pass', production: 'wait' })
+    expect(row.cells.find((c) => c.stage === 'verify')!.text).toBe('자동 검증 통과')
+    expect(row.station).toBe('production')
+  })
+
+  it('운영까지 설치되면 사람 없이 완료된다', () => {
     const row = line({ staging: sha('c'), production: sha('c'), approvalOn: false })
-    expect(statusOf(row).verify).toBe('na')
+    expect(statusOf(row).verify).toBe('pass')
     expect(row.overall).toBe('done')
+  })
+
+  it('staging에 아직 없으면 검증 대기', () => {
+    const row = line({ staging: sha('a'), production: sha('a'), approvalOn: false })
+    expect(statusOf(row)).toMatchObject({ staging: 'wait', verify: 'wait' })
+    expect(row.station).toBe('staging')
+  })
+
+  it('staging 관측이 끊기면 검증도 확인 불가', () => {
+    const row = line({ staging: sha('c'), production: sha('c'), approvalOn: false, observedAt: '2026-11-27T23:00:00.000Z' })
+    expect(statusOf(row).verify).toBe('unknown')
+  })
+
+  it('staging을 거치지 않고 운영에 나갔으면 검증은 해당 없음', () => {
+    const row = line({ staging: sha('a'), production: sha('c'), approvalOn: false })
+    expect(statusOf(row).verify).toBe('na')
   })
 })

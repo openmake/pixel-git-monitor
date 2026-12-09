@@ -2,12 +2,11 @@
  *  - PR이 생기고 CI가 돌고, 병합되면 staging에 배포된다
  *  - staging·운영 관측 에이전트가 실제 HTTP로 '서명된' 관측을 보낸다 (서명 검증 경로를 그대로 탄다)
  *  - 가끔 위조된 봉투가 와서 서명 검사대에서 막힌다
- *  - 사람 확인: 화면에서 demo / pixel-demo-1234 로 로그인해 직접 승인할 수 있다 (40초 동안 아무도 안 하면 demo-qa가 승인) */
+ *  - 검증: staging 설치가 관측되면 자동으로 통과하고, staging에 20초 머문 커밋은 운영으로 출하된다 */
 import { randomBytes } from 'node:crypto'
 import { createObserver } from '../src/agent/observer'
 import { postSubmission } from '../src/agent/client'
 import { createApp } from '../src/server/app'
-import { hashPassword } from '../src/server/approval'
 import { loadConfig } from '../src/server/config'
 import { openStore } from '../src/server/db'
 
@@ -26,12 +25,9 @@ config.ui.refreshSeconds = 3
 config.github.checks = ['build', 'test', 'lint']
 const configuredHosts = config.approval.allowedHosts ?? []
 const allowedHosts = [...new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`, ...configuredHosts, ...EXTRA_HOSTS])]
-config.approval = {
-  enabled: true,
-  env: 'staging',
-  approvers: [{ name: 'demo', passwordHash: await hashPassword('pixel-demo-1234') }],
-  allowedHosts,
-}
+// 검증은 자동 — 승인 데스크를 쓰지 않는다
+config.approval = { enabled: false, env: 'staging', approvers: [], allowedHosts }
+const prodEnv = config.environments.find((e) => e.role === 'production')!.key
 // 데모 전용 비밀값 — 서버와 에이전트가 같은 값을 쓴다
 const secrets: Record<string, string> = {}
 for (const a of config.agents) secrets[a.secretEnv] = randomBytes(32).toString('hex')
@@ -116,11 +112,6 @@ function writeMain() {
   })
 }
 
-function latestApproval(): { sha: string; decision: string } | null {
-  const a = store.listEvents().filter((e) => e.type === 'approval').at(-1)
-  return a ? (a.payload as { sha: string; decision: string }) : null
-}
-
 // ---- 초기 라인: 이미 운영까지 나간 PR 2개 + 작업 중인 PR 여러 개 ----
 for (let i = 0; i < 2; i++) {
   const pr = newPR('pass')
@@ -130,10 +121,6 @@ for (let i = 0; i < 2; i++) {
 for (const ci of ['run', 'pass', 'fail', 'wait', 'run', 'pass'] as Ci[]) newPR(ci)
 writeMain()
 for (const pr of prs) { writePR(pr); writeChecks(pr) }
-store.insertEvent({
-  source: 'human', dedupKey: 'approval:init', type: 'approval', actor: 'demo-qa', repo: REPO,
-  occurredAt: iso(), receivedAt: iso(), payload: JSON.stringify({ env: 'staging', sha: main[0], decision: 'ok', comment: '초기 상태' }),
-})
 store.insertCollectionRun({ repo: REPO, ok: true, at: iso(), error: null })
 
 // ---- 시뮬레이션 한 걸음 ----
@@ -149,21 +136,12 @@ function step() {
     },
     () => { if (stagingSha === main[0]) return null; stagingSha = main[0]!; stagingChangedAt = Date.now(); return `staging 배포 ${stagingSha.slice(0, 7)}` },
     () => {
-      const a = latestApproval()
-      if (!a || a.decision !== 'ok' || a.sha === prodSha || !main.includes(a.sha)) return null
-      prodSha = a.sha; return `운영 출하 ${prodSha.slice(0, 7)}`
+      // 자동 검증을 통과한 뒤 staging에 20초 머문 커밋을 운영으로 출하한다
+      if (stagingSha === prodSha || Date.now() - stagingChangedAt < 20_000) return null
+      prodSha = stagingSha; return `운영 출하 ${prodSha.slice(0, 7)}`
     },
     () => { if (open.length >= 8) return null; const p = newPR(); writePR(p); return `#${p.number} 새 PR` },
   ]
-  // 사람이 40초 동안 확인하지 않으면 demo-qa가 대신 확인한다 (데모가 멈추지 않게)
-  const a = latestApproval()
-  if (a?.sha !== stagingSha && Date.now() - stagingChangedAt > 40_000) {
-    store.insertEvent({
-      source: 'human', dedupKey: `approval:auto:${stagingSha}`, type: 'approval', actor: 'demo-qa', repo: REPO,
-      occurredAt: iso(), receivedAt: iso(), payload: JSON.stringify({ env: 'staging', sha: stagingSha, decision: 'ok', comment: '데모 자동 확인' }),
-    })
-    console.log(`[demo] demo-qa가 ${stagingSha.slice(0, 7)} 확인`)
-  }
   for (let tries = 0; tries < 4; tries++) {
     const msg = pick(actions)!()
     if (msg) { console.log(`[demo] ${msg}`); break }
@@ -174,13 +152,11 @@ function step() {
 const app = createApp({ config, store, port: PORT, secret: (name) => secrets[name] })
 app.listen(PORT, HOST, () => {
   console.log(`[demo] http://${HOST}:${PORT}`)
-  if (HOST !== '127.0.0.1') console.warn('[demo] 경고: 외부에서 접속 가능 — 데모 승인 비밀번호가 공개되어 있으니 오래 열어 두지 마세요')
-  console.log('[demo] 사람 확인 로그인: demo / pixel-demo-1234')
 })
 
 const observers = config.agents.map((a) => createObserver(
   { monitorUrl: URL_BASE, env: a.env, keyId: a.keyId, secretEnv: a.secretEnv, intervalSeconds: 5, targets: [{ repo: REPO }] },
-  { secret: secrets[a.secretEnv]!, readSha: async () => (a.env === 'production' ? prodSha : stagingSha) },
+  { secret: secrets[a.secretEnv]!, readSha: async () => (a.env === prodEnv ? prodSha : stagingSha) },
 ))
 const observe = async () => {
   for (const o of observers) for (const r of await o.tick()) if (!r.ok) console.warn(`[demo agent] 실패 ${r.status} ${r.error}`)
@@ -189,8 +165,8 @@ const observe = async () => {
 // 위조 봉투: 키 이름은 맞지만 비밀값을 모르는 공격자
 const forge = async () => {
   const r = await postSubmission(
-    { monitorUrl: URL_BASE, keyId: 'production-agent', secret: 'not-the-real-secret' },
-    { kind: 'observation', seq: Date.now(), env: 'production', repo: REPO, sha: sha(), observed_at: iso() },
+    { monitorUrl: URL_BASE, keyId: config.agents.find((a) => a.env === prodEnv)?.keyId ?? 'production-agent', secret: 'not-the-real-secret' },
+    { kind: 'observation', seq: Date.now(), env: prodEnv, repo: REPO, sha: sha(), observed_at: iso() },
   ).catch(() => null)
   if (r) console.log(`[demo] 위조 봉투 → ${r.status} ${r.error ?? ''}`)
 }

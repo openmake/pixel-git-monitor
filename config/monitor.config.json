@@ -89,7 +89,7 @@
       },
       {
         "key": "verify",
-        "label": "사람 확인"
+        "label": "검증"
       },
       {
         "key": "production",
