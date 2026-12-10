@@ -29,9 +29,13 @@ export async function postSubmission(opts: ClientOptions, body: ObservationSubmi
   return { status: res.status, error: err.error }
 }
 
-/** 재시작해도 줄지 않는 단조 증가 번호 (밀리초 시각 기반) */
+/** 재시작해도 줄지 않는 단조 증가 번호 (밀리초 시각 기반).
+ * 재시작 직후 첫 번호는 현재 시각 + 1초 여유에서 시작한다. 이전 실행의
+ * 마지막 번호는 마지막 제출 시각(밀리초) 근처라, 1초 여유가 있으면
+ * 재시작이 아무리 빨라도 이전 번호보다 작아지지 않는다. 같은 밀리초
+ * 안에서 번호가 1씩 늘어나는 일은 있어도 1초치(1000번)까지는 불가능하다. */
 export function seqGenerator(clock: () => number): () => number {
-  let last = 0
+  let last = clock() + 1000
   return () => {
     last = Math.max(last + 1, clock())
     return last

@@ -91,6 +91,32 @@ describe('사람 확인 승인', () => {
     expect((await s.post('/decide', { sha: sha('a'), decision: 'ng' }, { cookie, 'x-px-csrf': csrf })).status).toBe(400)
     expect((await s.post('/decide', { sha: sha('a'), decision: 'ng', comment: '로그인 버튼이 안 눌림' }, { cookie, 'x-px-csrf': csrf })).status).toBe(200)
   })
+
+  it('로그아웃은 Host·Origin 검사를 받고, 세션을 지운다', async () => {
+    const s = await setup()
+    const { cookie } = await s.login()
+    // Origin이 없으면 로그아웃도 막는다
+    const noOrigin = await fetch(`${s.base}/api/approval/logout`, { method: 'POST', headers: { cookie } })
+    expect(noOrigin.status).toBe(403)
+    const res = await s.post('/logout', {}, { cookie })
+    expect(res.status).toBe(200)
+    const m = await (await fetch(`${s.base}/api/matrix`, { headers: { cookie } })).json() as MatrixResponse
+    expect(m.approval.session).toBeNull()
+  })
+
+  it('세션은 DB에 저장돼 서버를 다시 띄워도 유지된다', async () => {
+    const config = testConfig({ approval: { enabled: true, env: 'staging', approvers: [{ name: 'alice', passwordHash: await hashPassword('correct horse battery') }] } })
+    const s1 = await startServer(config)
+    const loginRes = await fetch(`${s1.base}/api/approval/login`, { method: 'POST', headers: { 'content-type': 'application/json', origin: s1.base }, body: JSON.stringify({ name: 'alice', password: 'correct horse battery' }) })
+    expect(loginRes.status).toBe(200)
+    const cookie = loginRes.headers.get('set-cookie')!.split(';')[0]!
+    await s1.close()
+    // 같은 DB로 서버를 다시 띄우면 세션이 그대로 살아 있다
+    const s2 = await startServer(config, { store: s1.store })
+    close = s2.close
+    const m = await (await fetch(`${s2.base}/api/matrix`, { headers: { cookie } })).json() as MatrixResponse
+    expect(m.approval.session?.actor).toBe('alice')
+  })
 })
 
 describe('화면 상태 응답', () => {

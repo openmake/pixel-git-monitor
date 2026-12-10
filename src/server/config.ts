@@ -86,18 +86,26 @@ export function validateConfig(raw: unknown): MonitorConfig {
   }
   if (!c.github?.tokenEnv) fail('github.tokenEnv 필수')
   if (!c.github.checks?.length) fail('github.checks 필수')
+  if (!c.github.apiBaseUrl) fail('github.apiBaseUrl 필수')
+  // 끝의 /는 URL을 이어붙일 때 //가 되어 GitHub 호출을 망가뜨린다
+  c.github.apiBaseUrl = c.github.apiBaseUrl.replace(/\/+$/, '')
   if (!(c.collection?.resyncMinutes > 0)) fail('collection.resyncMinutes 양수 필요')
+  if (!(Number.isInteger(c.collection?.pullsPerRepo) && c.collection.pullsPerRepo > 0)) fail('collection.pullsPerRepo 양의 정수 필요')
   if (!(c.ui?.refreshSeconds > 0)) fail('ui.refreshSeconds 양수 필요')
 
   const envKeys = new Set(c.environments.map((e) => e.key))
+  if (envKeys.size !== c.environments.length) fail('environments.key 중복')
   c.agents ??= []
   const keyIds = new Set<string>()
+  const secretEnvs = new Set<string>()
   for (const a of c.agents) {
     if (!/^[A-Za-z0-9._-]{2,64}$/.test(a.keyId ?? '')) fail(`agents.keyId 형식 오류: ${a.keyId}`)
     if (keyIds.has(a.keyId)) fail(`agents.keyId 중복: ${a.keyId}`)
     keyIds.add(a.keyId)
     if (!envKeys.has(a.env)) fail(`agents[${a.keyId}].env가 environments에 없음: ${a.env}`)
     if (!a.secretEnv) fail(`agents[${a.keyId}].secretEnv 필수`)
+    if (secretEnvs.has(a.secretEnv)) fail(`agents.secretEnv 중복: ${a.secretEnv}`)
+    secretEnvs.add(a.secretEnv)
   }
 
   c.approval ??= { enabled: false, env: envByRole(c, 'staging').key, approvers: [] }
@@ -114,6 +122,7 @@ export function validateConfig(raw: unknown): MonitorConfig {
 
   c.freshness = { observationMinutes: c.freshness?.observationMinutes ?? 5, maxClockSkewSeconds: c.freshness?.maxClockSkewSeconds ?? 300 }
   if (!(c.freshness.observationMinutes > 0)) fail('freshness.observationMinutes 양수 필요')
+  if (!(c.freshness.maxClockSkewSeconds > 0)) fail('freshness.maxClockSkewSeconds 양수 필요')
   return c
 }
 

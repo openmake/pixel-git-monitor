@@ -33,6 +33,27 @@ describe('커밋 포함 판정', () => {
     expect(includesCommit(order, REPO, sha('c'), sha('b'))).toBe(true)
     expect(includesCommit(order, REPO, sha('a'), sha('b'))).toBe(false)
     expect(includesCommit(order, REPO, sha('e'), sha('b'))).toBeNull()
+    // 대상이 이력에 없으면 오래된 병합 커밋인지 없는 커밋인지 구분할 수 없어 판단 불가다
+    expect(includesCommit(order, REPO, sha('c'), sha('d'))).toBeNull()
+  })
+
+  it('이력에 없는 병합 커밋은 staging 통과로 보지 않는다', () => {
+    const config = testConfig()
+    const store = openStore(':memory:')
+    const ev = (type: string, payload: unknown, at = T) => store.insertEvent({
+      source: 'resync', dedupKey: `${type}:${Math.random()}`, type, actor: null, repo: REPO,
+      occurredAt: at, receivedAt: at, payload: JSON.stringify(payload),
+    })
+    // 기본 브랜치 이력에는 c·b·a만 있다. 병합 커밋 d는 이력에 없다.
+    ev('main_commits', { shas: [sha('c'), sha('b'), sha('a')] })
+    ev('pull_request', { number: 1, title: 'PR', user: { login: 'u' }, head: { ref: 'x', sha: sha('9') }, state: 'closed', merged_at: T, merge_commit_sha: sha('d'), updated_at: T })
+    ev('check_run', { id: 1, name: 'ci', status: 'completed', conclusion: 'success', pr_number: 1, pr_sha: sha('9') })
+    ev('observation', { env: 'staging', sha: sha('c'), key_id: 'stg-key' })
+    const row = evaluate({ facts: buildFacts(store.listEvents(), config), config, now: NOW }).rows[0]!
+    const staging = row.cells.find((c) => c.stage === 'staging')!
+    expect(staging.status).toBe('unknown')
+    expect(staging.text).toBe('커밋 이력 밖')
+    store.close()
   })
 })
 

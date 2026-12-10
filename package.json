@@ -4,17 +4,20 @@
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "dev": "concurrently -k npm:dev:server npm:dev:web",
-    "dev:server": "tsx watch src/server/index.ts",
+    "dev:server": "node scripts/check-node.mjs && tsx watch src/server/index.ts",
     "dev:web": "vite",
     "build": "vite build",
-    "start": "tsx src/server/index.ts",
-    "demo": "vite build && tsx scripts/demo.ts",
-    "test": "vitest run",
+    "start": "node scripts/check-node.mjs && tsx src/server/index.ts",
+    "demo": "node scripts/check-node.mjs && vite build && tsx scripts/demo.ts",
+    "test": "node scripts/check-node.mjs && vitest run",
     "typecheck": "tsc --noEmit",
     "agent": "tsx src/agent/observer.ts",
-    "build:agent": "esbuild src/agent/observer.ts --bundle --platform=node --format=esm --target=node20 --outfile=dist/agent/observer.mjs",
+    "build:agent": "esbuild src/agent/observer.ts --bundle --platform=node --format=esm --target=node24 --outfile=dist/agent/observer.mjs",
     "approver": "tsx scripts/approver.ts"
   },
   "dependencies": {

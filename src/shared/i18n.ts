@@ -54,7 +54,9 @@ export const EN: Record<string, string> = {
   '관측 끊김 · {envs}': 'Observation lost · {envs}',
   '✕ 서명 거부 {n}건 (최근 10분)': '✕ Rejected signatures: {n} (last 10 min)',
   '✕ GitHub 수집 실패': '✕ GitHub sync failed',
+  '✕ GitHub 수집 실패 · {repos}': '✕ GitHub sync failed · {repos}',
   'GitHub 수집 지연 · {ago}': 'GitHub sync delayed · {ago}',
+  'GitHub 수집 지연 · {repos} {ago}': 'GitHub sync delayed · {repos} {ago}',
   '✓ 지금 손댈 곳이 없습니다': '✓ Nothing needs attention',
 
   // PR 목록
@@ -216,6 +218,7 @@ const SERVER_EXACT: Record<string, string> = {
   '웹훅 서명 불일치': 'Webhook signature mismatch',
   'pull_request 본문 없음': 'Missing pull_request body',
   'check_run 본문 없음': 'Missing check_run body',
+  'deployment 본문 없음': 'Missing deployment body',
   // 저장소 연결 오류 (repos)
   '데모에서는 저장소를 연결할 수 없습니다': 'Repositories cannot be connected in the demo',
   '승인자로 로그인해야 저장소를 바꿀 수 있습니다': 'Log in as an approver to change repositories',
@@ -231,6 +234,7 @@ const SERVER_EXACT: Record<string, string> = {
   'Origin 형식 오류': 'Invalid Origin',
   '수동 승인이 꺼져 있음 (자동 검증 사용 중)': 'Manual approval is off (automatic verification in use)',
   '로그인 시도가 너무 많습니다. 잠시 후 다시 시도하세요.': 'Too many login attempts. Try again later.',
+  '요청이 너무 많습니다. 잠시 후 다시 시도하세요.': 'Too many requests. Try again later.',
   '이름 또는 비밀번호가 틀렸습니다': 'Wrong name or password',
   '로그인이 필요합니다': 'Login required',
   'CSRF 토큰 불일치': 'CSRF token mismatch',

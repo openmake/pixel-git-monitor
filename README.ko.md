@@ -17,6 +17,8 @@ GitHub 저장소의 PR이 **개발 → CI 검사 → Staging 설치 → 검증 �
 
 ## 빠른 시작
 
+**Node 24 이상**이 필요합니다. 서버가 내장 `node:sqlite` 모듈을 쓰는데, 이 모듈은 Node 24에서 안정화됐습니다. `package.json`의 `engines`에 명시돼 있고, npm 스크립트가 시작 전에 버전을 확인합니다(`scripts/check-node.mjs`).
+
 ```bash
 npm install
 npm run demo      # http://127.0.0.1:4820
@@ -45,14 +47,14 @@ npm run build && npm start      # http://127.0.0.1:4820
 
 아래 이름과 경로는 모두 예시입니다. 자신의 환경에 맞게 바꿔 쓰세요.
 
-- 접속: <http://127.0.0.1:4820> (LAN·외부 주소로 열려면 `approval.allowedHosts`에 그 Host를 추가합니다)
+- 접속: <http://127.0.0.1:4820> — 기본은 이 컴퓨터(localhost)에서만 듣습니다. LAN·외부 주소로 열려면 `HOST=0.0.0.0`으로 지정하고 `approval.allowedHosts`에 그 Host를 추가합니다.
 - 운영 설정과 비밀값은 저장소 밖 `~/.config/pixel-git-monitor/`(권한 600)에 둡니다.
   - `monitor.config.json`: 운영용 설정. 환경변수 `PIXEL_CONFIG`로 이 파일을 가리킵니다. 저장소의 `config/monitor.config.json`은 데모용입니다.
   - `monitor.env`: 관측 에이전트 HMAC 비밀값(`PIXEL_AGENT_SECRET_<ENV>`), GitHub 웹훅 비밀값 `PIXEL_WEBHOOK_SECRET`, `PIXEL_CONFIG`
   - `github-token`: GitHub PAT. 비어 있으면 public API 60회/시간 보호를 위해 30분 주기로 수집하고, 채우면 `collection.resyncMinutes` 주기로 수집합니다.
 - pm2: `pm2 start ecosystem.config.cjs` (위 `monitor.env`와 `github-token`을 읽어 환경변수로 넘깁니다)
 - PAT는 fine-grained token으로 대상 저장소만 지정하고 `Contents`, `Pull requests`, `Checks`, `Deployments`, `Metadata`를 Read로 주면 됩니다. 공개 저장소라면 "Public repositories (read-only)"만으로 충분합니다.
-- 관측 에이전트는 `npm run build:agent`로 만든 단일 파일 `dist/agent/observer.mjs`(Node 20+)를 각 서버에 설치하고 launchd로 상시 구동합니다.
+- 관측 에이전트는 `npm run build:agent`로 만든 단일 파일 `dist/agent/observer.mjs`(Node 24+)를 각 서버에 설치하고 launchd로 상시 구동합니다.
   - 예: staging `~/deploy/staging/example-app`, production `~/deploy/production/example-app`
   - 설치 위치: `~/.local/share/pixel-git-monitor-agent/` (실행 파일·설정), 비밀값 `~/.config/pixel-git-monitor/agent.env`(600)
   - launchd 라벨 예: `com.example.pixel-agent`, 로그 `~/Library/Logs/pixel-agent.log`
@@ -81,8 +83,9 @@ GitHub 웹훅 (서명 검증) ─┼─→ SQLite (append-only 이벤트) ─→
 | 검증 | 서명된 staging 관측 (수동 승인을 켜면 승인 기록) | **자동**(기본): PR을 포함한 staging 설치가 확인됨. **수동**(`approval.enabled`): 승인자가 PR을 포함하는 staging 커밋을 OK |
 | 운영 | 관측 에이전트 (없으면 GitHub 배포 기록) | 설치된 커밋이 PR 병합 커밋을 포함 |
 
-- "포함"은 기본 브랜치의 최근 100개 커밋 순서로 판단합니다. 그보다 오래된 병합 커밋은 포함된 것으로 봅니다.
+- "포함"은 기본 브랜치의 최근 100개 커밋 순서로 판단합니다. 그 범위 밖에 있는 병합 커밋은 확인할 수 없어서 통과가 아니라 확인 불가로 표시됩니다.
 - 관측이 `freshness.observationMinutes`보다 오래되면 해당 단계는 **확인 불가**(관측 끊김)가 됩니다.
+- GitHub 배포 기록은 다릅니다. 심장박동이 아니라 사건이라, 관측 에이전트가 없는 환경에서만 쓰고, 성공 배포는 새 배포가 나올 때까지 설치 근거로 남습니다.
 - 기본 설정에서는 검증에 사람이 필요 없습니다. staging 관측이 끊기면 검증도 **확인 불가**가 되고, staging을 거치지 않고 운영에 나간 PR은 검증이 '해당 없음'으로 표시됩니다.
 - 수동 승인을 켠 경우, 승인 없이 운영에 나간 PR은 검증 단계가 **실패**(승인 없이 운영 배포)로 표시됩니다.
 
@@ -143,8 +146,10 @@ ssh <host> 'launchctl print gui/$(id -u)/com.example.pixel-agent | grep -E "stat
 
 보안:
 - scrypt 비밀번호 해시를 씁니다. 로그인 실패가 10분에 5회를 넘으면 잠깁니다.
-- 세션 쿠키는 HttpOnly·SameSite=Strict입니다.
-- 승인 요청은 CSRF 토큰, Origin, Host(`approval.allowedHosts`, 기본 `127.0.0.1:포트`·`localhost:포트`)를 모두 검사합니다.
+- 세션 쿠키는 HttpOnly·SameSite=Strict입니다(HTTPS에서는 Secure도 붙습니다). 세션은 DB에 저장돼서 서버를 재시작해도 로그인이 유지됩니다.
+- 승인 요청은 CSRF 토큰, Origin, Host(`approval.allowedHosts`, 기본 `127.0.0.1:포트`·`localhost:포트`)를 모두 검사합니다. 로그아웃도 같은 검사를 받습니다.
+- 수신 경로(`/ingest`)와 로그인은 IP별 속도 제한이 있습니다(`/ingest`: 1분 60회, 로그인: IP당 10분 30회, 이름별 10분 5회 실패 시 잠금).
+- 비밀 파일(GitHub 토큰 파일, `monitor.env`)은 소유자만 읽을 수 있어야 합니다(권한 0600). 서버가 시작할 때 권한을 맞춥니다.
 
 ## 환경변수
 
@@ -185,14 +190,14 @@ npm run build && npm start
 ## 테스트
 
 ```bash
-npm test          # 62개: 판정 엔진 · 자동 검증 · 서명 검증 · 웹훅 · 관측 에이전트 · 수동 승인 · 저장소 연결 · 번역
+npm test          # 89개: 판정 엔진 · 자동 검증 · 서명 검증 · 웹훅 · 관측 에이전트 · 수동 승인 · 저장소 연결 · 번역
 npm run typecheck
 ```
 
 ## 알려진 한계 (MVP)
 
 - 수동 승인 대상은 첫 번째 저장소의 staging 설치 SHA 하나입니다. 여러 저장소를 각각 승인하려면 대상 선택 UI가 필요합니다.
-- 세션과 로그인 실패 기록은 메모리에만 있어서, 서버를 재시작하면 다시 로그인해야 합니다.
+- 로그인 실패 기록은 메모리에만 있어서, 재시작하면 이름별 잠금 횟수가 초기화됩니다(세션은 DB에 있어 재시작 뒤에도 유지됩니다).
 - 서명 검사대 통계는 서버 시작 이후 값입니다.
 
 ## 라이선스

@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto'
 import type { MonitorConfig } from './config'
-import type { Store, NewEvent } from './db'
+import { EVENT_RETENTION_DAYS, type Store, type NewEvent } from './db'
 import { buildFacts, type PRFact } from './engine'
 
 /** public API 60회/시간 보호 — 재동기화 1회당 체크 실행 조회 예산 */
@@ -125,12 +126,20 @@ export async function resyncRepo(deps: {
 
     targets.sort((a, b) => a.priority - b.priority || a.order - b.order)
     const seen = new Set<string>()
-    const selected = targets.filter((t) => {
+    const deduped = targets.filter((t) => {
       const key = `${t.number}@${t.sha}`
       if (seen.has(key)) return false
       seen.add(key)
       return true
-    }).slice(0, CHECK_BUDGET)
+    })
+    // 열린 PR만 20개를 넘기면 닫힌 PR이 영원히 밀린다. 예산의 일부(5회)는
+    // 열린 PR이 아닌 대상(미완료 병합·백필)에 먼저 배정하고, 나머지를
+    // 우선순위 순으로 채운다. 닫힌 PR도 언젠가는 차례가 온다.
+    const RESERVED_FOR_NON_OPEN = 5
+    const nonOpen = deduped.filter((t) => t.priority > 0)
+    const reserved = nonOpen.slice(0, RESERVED_FOR_NON_OPEN)
+    const rest = deduped.filter((t) => !reserved.includes(t))
+    const selected = [...reserved, ...rest].slice(0, CHECK_BUDGET)
 
     for (const target of selected) {
       const checksRes = await reader.fetchJson(`${base}/repos/${repo}/commits/${target.sha}/check-runs?per_page=50`)
@@ -151,46 +160,41 @@ export async function resyncRepo(deps: {
       }
     }
 
-    // 3. 최근 릴리스/태그 수집
-    const relRes = await reader.fetchJson(`${base}/repos/${repo}/releases?per_page=10`)
-    if (relRes.ok) {
-      const releases = relRes.data as { id: number; tag_name: string; target_commitish: string; published_at: string; html_url: string; name: string }[]
-      for (const rel of releases) {
-        const dedupKey = `release:${repo}:${rel.id}`
-        store.insertEvent({
-          source: 'resync',
-          dedupKey,
-          type: 'release',
-          actor: null,
-          repo,
-          occurredAt: rel.published_at,
-          receivedAt: at,
-          payload: JSON.stringify(rel),
-        })
-      }
-    }
+    // 3. 릴리스는 수집하지 않는다 — 판정 엔진이 release 이벤트를 쓰지 않아
+    //    저장만 하고 DB만 키우기 때문이다. 릴리스를 판정에 쓰게 되면 그때 다시 수집한다.
 
-    // 4. 배포 기록 — 환경별 최신 배포 하나의 상태가 success일 때만 '설치됨' 근거로 쓴다
+    // 4. 배포 기록 — 환경별로 가장 최근의 성공 배포를 '설치됨' 근거로 쓴다.
+    //    최신 배포가 실패했어도 이전 성공 배포가 아직 깔려 있을 수 있으니,
+    //    환경당 최근 3개까지 거슬러 올라가며 첫 성공을 찾는다.
+    //    '최신'은 GitHub 반환 순서에 맡기지 않고 생성 시각으로 정렬한다.
     const deplRes = await reader.fetchJson(`${base}/repos/${repo}/deployments?per_page=30`)
     if (deplRes.ok) {
       const deployments = deplRes.data as { id: number; sha: string; environment: string; created_at: string }[]
-      const latestByEnv = new Map<string, (typeof deployments)[number]>()
-      for (const dep of deployments) if (!latestByEnv.has(dep.environment)) latestByEnv.set(dep.environment, dep)
-      for (const dep of latestByEnv.values()) {
+      const sorted = [...deployments].sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id)
+      const recentByEnv = new Map<string, (typeof deployments)[number][]>()
+      for (const dep of sorted) {
         if (!config.environments.some((e) => e.key === dep.environment)) continue
-        const stRes = await reader.fetchJson(`${base}/repos/${repo}/deployments/${dep.id}/statuses?per_page=1`)
-        const st = stRes.ok ? (stRes.data as { state: string; updated_at: string }[])[0] : undefined
-        if (st?.state !== 'success') continue
-        store.insertEvent({
-          source: 'resync',
-          dedupKey: `deploy:${repo}:${dep.id}`,
-          type: 'deployment',
-          actor: null,
-          repo,
-          occurredAt: st.updated_at ?? dep.created_at,
-          receivedAt: at,
-          payload: JSON.stringify({ id: dep.id, sha: dep.sha, environment: dep.environment }),
-        })
+        const list = recentByEnv.get(dep.environment) ?? []
+        if (list.length < 3) list.push(dep)
+        recentByEnv.set(dep.environment, list)
+      }
+      for (const deps of recentByEnv.values()) {
+        for (const dep of deps) {
+          const stRes = await reader.fetchJson(`${base}/repos/${repo}/deployments/${dep.id}/statuses?per_page=1`)
+          const st = stRes.ok ? (stRes.data as { state: string; updated_at: string }[])[0] : undefined
+          if (st?.state !== 'success') continue
+          store.insertEvent({
+            source: 'resync',
+            dedupKey: `deploy:${repo}:${dep.id}`,
+            type: 'deployment',
+            actor: null,
+            repo,
+            occurredAt: st.updated_at ?? dep.created_at,
+            receivedAt: at,
+            payload: JSON.stringify({ id: dep.id, sha: dep.sha, environment: dep.environment }),
+          })
+          break
+        }
       }
     }
 
@@ -200,9 +204,12 @@ export async function resyncRepo(deps: {
     const comRes = await reader.fetchJson(`${base}/repos/${repo}/commits?sha=${encodeURIComponent(branch)}&per_page=100`)
     if (comRes.ok) {
       const shas = (comRes.data as { sha: string }[]).map((c) => c.sha)
+      // 최신 커밋과 개수만 보면 force-push·rebase로 중간만 바뀐 경우를 놓친다.
+      // 전체 목록의 해시를 키에 넣어 중간 변경도 새 이벤트로 만든다.
+      const listHash = createHash('sha256').update(shas.join(',')).digest('hex').slice(0, 12)
       store.insertEvent({
         source: 'resync',
-        dedupKey: `commits:${repo}:${shas[0] ?? 'none'}:${shas.length}`,
+        dedupKey: `commits:${repo}:${shas[0] ?? 'none'}:${shas.length}:${listHash}`,
         type: 'main_commits',
         actor: null,
         repo,
@@ -213,6 +220,9 @@ export async function resyncRepo(deps: {
     }
 
     store.insertCollectionRun({ repo, ok: true, at, error: null })
+    // 보관 기한(90일)을 넘긴 오래된 이벤트와 수집 기록을 정리한다.
+    // 판정은 최근 이력만으로 하므로, 오래된 PR·승인 기록은 화면에서 빠진다.
+    store.pruneEvents(new Date(now().getTime() - EVENT_RETENTION_DAYS * 24 * 3600_000).toISOString())
     return { ok: true }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)

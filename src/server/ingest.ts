@@ -8,6 +8,7 @@ import {
 } from '../shared/sign'
 import type { MonitorConfig } from './config'
 import type { Store } from './db'
+import { createRateLimiter, type RateLimiter } from './rateLimit'
 
 const BODY_LIMIT = '64kb'
 const RECENT_LIMIT = 20
@@ -42,6 +43,8 @@ export interface IngestDeps {
   secret?: (envName: string) => string | undefined
   /** 기본 브랜치 push 웹훅을 받으면 재동기화를 앞당긴다 */
   onPush?: (repo: string) => void
+  /** IP별 속도 제한 (기본: 1분 60회). 테스트에서 낮춰 쓸 수 있다 */
+  rateLimit?: { windowMs: number; max: number }
 }
 
 type Verdict = { ok: true } | { ok: false; status: number; reason: string }
@@ -74,8 +77,20 @@ export function createIngestRouter(deps: IngestDeps): express.Router {
     res.status(status).json({ error: reason })
   }
 
+  // 서명 검사를 하기 전에 IP별 속도 제한을 건다. 서명이 틀린 요청을
+  // 무한히 보내 CPU(HMAC)·DB를 태우는 것을 막는다. 에이전트는 60초에
+  // 1번, 웹훅은 이벤트가 있을 때만 오므로 1분 60회는 넉넉하다.
+  const limiter: RateLimiter = createRateLimiter(deps.rateLimit ?? { windowMs: 60_000, max: 60 })
+  const limited = (req: Request, res: Response, channel: 'agent' | 'github'): boolean => {
+    if (limiter.allow(req.ip ?? '')) return false
+    reject(res, channel, null, 429, '요청이 너무 많습니다. 잠시 후 다시 시도하세요.')
+    return true
+  } 
+
+
   // ---- 관측 에이전트 제출 ----
   router.post('/agent', raw, (req: Request, res: Response) => {
+    if (limited(req, res, 'agent')) return
     const keyId = req.get(HEADER_KEY_ID) ?? null
     const ts = req.get(HEADER_TIMESTAMP)
     const sig = req.get(HEADER_SIGNATURE)
@@ -112,7 +127,12 @@ export function createIngestRouter(deps: IngestDeps): express.Router {
     const at = now().toISOString()
     // 에이전트 시계를 그대로 믿지 않는다: 관측 시각이 미래면 수신 시각으로 둔다
     const observedAt = Date.parse(sub.observed_at) > now().getTime() ? at : new Date(sub.observed_at).toISOString()
-    store.insertEvent({
+    // seq 검사는 getMeta → insert → setMeta 순서다. 이 핸들러는 동기라
+    // 검사와 기록 사이에 다른 요청이 끼어들 수 없지만, 혹시 같은 seq가
+    // 두 번 들어와도 dedupKey(obs:key:seq)가 두 번째 저장을 막는다.
+    // 그 경우 202를 주지 않고 409로 거부한다 — 저장되지 않은 제출을
+    // 받아들인 것으로 세면 안 되기 때문이다.
+    const inserted = store.insertEvent({
       source: 'agent',
       dedupKey: `obs:${key.keyId}:${sub.seq}`,
       type: 'observation',
@@ -122,6 +142,7 @@ export function createIngestRouter(deps: IngestDeps): express.Router {
       receivedAt: at,
       payload: JSON.stringify({ env: sub.env, sha: sub.sha, key_id: key.keyId, seq: sub.seq }),
     })
+    if (inserted.duplicate) return reject(res, 'agent', keyId, 409, '재전송된 제출 (seq)')
     store.setMeta(seqKey, String(sub.seq))
     security.record({ at, channel: 'agent', ok: true, keyId: key.keyId, reason: `${sub.env} ${sub.sha.slice(0, 7)} 관측` })
     res.status(202).json({ ok: true })
@@ -129,6 +150,7 @@ export function createIngestRouter(deps: IngestDeps): express.Router {
 
   // ---- GitHub 웹훅 ----
   router.post('/github', raw, (req: Request, res: Response) => {
+    if (limited(req, res, 'github')) return
     const secretEnv = config.github.webhookSecretEnv
     const secret = secretEnv ? secretOf(secretEnv) : undefined
     if (!secret) return reject(res, 'github', null, 503, '웹훅 비밀값이 설정되지 않음')
@@ -188,6 +210,7 @@ function storeWebhook(store: Store, event: string, delivery: string, repo: strin
       // 성공한 배포만 '설치됨' 근거로 쓴다
       if (p.deployment_status?.state !== 'success') return { ok: true }
       const d = p.deployment
+      if (!d?.id || !d.sha || !d.environment) return { ok: false, status: 400, reason: 'deployment 본문 없음' }
       store.insertEvent({ ...base, dedupKey: `gh:${delivery}`, type: 'deployment', actor: null, occurredAt: p.deployment_status.updated_at ?? at, payload: JSON.stringify({ id: d.id, sha: d.sha, environment: d.environment }) })
       return { ok: true }
     }

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import type { MatrixResponse, MetaResponse } from '../shared/types'
 import { createApprovalDesk } from './approval'
 import type { MonitorConfig } from './config'
-import type { Store, StoredEvent } from './db'
+import { EVENT_RETENTION_DAYS, type Store, type StoredEvent } from './db'
 import { buildFacts, evaluate } from './engine'
 import { createIngestRouter, createSecurityLog, type SecurityLog } from './ingest'
 import { createReposRouter } from './repos'
@@ -27,6 +27,8 @@ export interface AppOptions {
   onRepoAdded?: (repo: string) => void
   /** 서버 컴퓨터에서 온 요청인지 (테스트에서 바꾼다) */
   isLocalRequest?: (req: express.Request) => boolean
+  /** /ingest 속도 제한 (기본: 1분 60회). 테스트에서 낮춰 쓸 수 있다 */
+  ingestRateLimit?: { windowMs: number; max: number }
 }
 
 const projectRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -36,7 +38,8 @@ export function createApp(opts: AppOptions): express.Express {
   const now = opts.now ?? (() => new Date())
   const security = opts.security ?? createSecurityLog()
 
-  // 이벤트 캐시 — 새 이벤트만 읽어 추가
+  // 이벤트 캐시 — 새 이벤트만 읽어 추가. 보관 기한을 넘긴 것은 메모리에서도
+  // 버려서, 장기 구동 시 캐시가 무한히 늘지 않게 한다.
   let cachedEvents: StoredEvent[] = []
   let lastId = 0
   const events = (): StoredEvent[] => {
@@ -45,6 +48,8 @@ export function createApp(opts: AppOptions): express.Express {
       for (const e of fresh) lastId = Math.max(lastId, e.id)
       cachedEvents = [...cachedEvents, ...fresh].sort((a, b) => a.occurredAt < b.occurredAt ? -1 : a.occurredAt > b.occurredAt ? 1 : a.id - b.id)
     }
+    const cutoff = new Date(now().getTime() - EVENT_RETENTION_DAYS * 24 * 3600_000).toISOString()
+    if (cachedEvents.some((e) => e.occurredAt < cutoff)) cachedEvents = cachedEvents.filter((e) => e.occurredAt >= cutoff)
     return cachedEvents
   }
 
@@ -83,7 +88,7 @@ export function createApp(opts: AppOptions): express.Express {
   })
 
   // 서명된 수신 경로 (본문 원본으로 서명을 검증해야 하므로 JSON 파서보다 먼저)
-  app.use('/ingest', createIngestRouter({ config, store, security, now, secret: opts.secret, onPush: opts.onPush }))
+  app.use('/ingest', createIngestRouter({ config, store, security, now, secret: opts.secret, onPush: opts.onPush, rateLimit: opts.ingestRateLimit }))
 
   const api = express.Router()
   api.use((_req, res, next) => {

@@ -1,12 +1,14 @@
 // 수동 승인 데스크 (approval.enabled일 때만 — 기본은 자동 검증): 로그인한 승인자가 staging에 '지금 설치된' SHA를 직접 써 보고 OK/NG를 누른다.
 // 서버는 요청의 SHA가 서명된 관측으로 확인된 현재 설치 SHA와 같을 때만 기록한다 (오래된 화면에서 누른 승인을 막는다).
-// 쿠키 세션(HttpOnly·SameSite=Strict) + CSRF 토큰 + Origin·Host 검사로 다른 사이트에서 대신 누르는 것을 막는다.
+// 세션은 DB에 저장해 재시작 뒤에도 유지되고, 쿠키(HttpOnly·SameSite=Strict, HTTPS면 Secure)
+// + CSRF 토큰 + Origin·Host 검사로 다른 사이트에서 대신 누르는 것을 막는다.
 import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import express, { type Request, type Response } from 'express'
 import type { ApprovalRecord, ApprovalStatus } from '../shared/types'
 import type { MonitorConfig } from './config'
-import type { Store } from './db'
+import type { SessionRecord, Store } from './db'
 import type { ResolvedEnv } from './engine'
+import { createRateLimiter } from './rateLimit'
 
 const SCRYPT = { N: 16384, r: 8, p: 1, keylen: 64 } as const
 const SESSION_MS = 12 * 60 * 60_000
@@ -14,12 +16,6 @@ const FAIL_WINDOW_MS = 10 * 60_000
 const FAIL_LIMIT = 5
 const COOKIE = 'px_session'
 const DUMMY_HASH = `scrypt$${'0'.repeat(32)}$${'0'.repeat(128)}`
-
-interface Session {
-  actor: string
-  csrf: string
-  expiresAt: number
-}
 
 function scryptAsync(password: string, salt: Buffer): Promise<Buffer> {
   return new Promise((resolve, reject) =>
@@ -79,23 +75,30 @@ export interface ApprovalDesk {
 
 export function createApprovalDesk(deps: ApprovalDeps): ApprovalDesk {
   const { config, store, now } = deps
-  const sessions = new Map<string, Session>()
+  // 로그인 실패 기록은 메모리 내 잠금(10분·이름별)이다. 재시작하면 초기화되지만
+  // 세션 자체는 DB에 있어 재시작 뒤에도 유지된다.
   const failures = new Map<string, number[]>()
+  // IP별 로그인 시도 제한 — 이름만 바꿔 가며 대입하는 것을 막는다
+  const loginIpLimiter = createRateLimiter({ windowMs: FAIL_WINDOW_MS, max: 30 })
   const allowedHosts = new Set(config.approval.allowedHosts?.length
     ? config.approval.allowedHosts
     : [`127.0.0.1:${deps.port}`, `localhost:${deps.port}`])
 
-  const sessionOf = (req: Request): Session | null => {
+  const sessionOf = (req: Request): SessionRecord | null => {
     const id = cookieValue(req.get('cookie'), COOKIE)
     if (!id) return null
-    const s = sessions.get(id)
+    const s = store.getSession(id)
     if (!s) return null
     if (s.expiresAt <= now().getTime()) {
-      sessions.delete(id)
+      store.deleteSession(id)
       return null
     }
     return s
   }
+
+  // Secure 쿠키는 HTTPS에서만 의미가 있고, 평문 HTTP에서는 브라우저가
+  // 아예 저장하지 않아 로그인이 안 된다. 그래서 HTTPS 요청일 때만 붙인다.
+  const cookieFlags = (req: Request) => (req.secure ? '; Secure' : '')
 
   /** 상태를 바꾸는 요청: 허용된 Host + 같은 출처 Origin */
   const trustedRequest = (req: Request): string | null => {
@@ -146,6 +149,7 @@ export function createApprovalDesk(deps: ApprovalDeps): ApprovalDesk {
   router.post('/login', async (req: Request, res: Response) => {
     const bad = trustedRequest(req)
     if (bad) return void res.status(403).json({ error: bad })
+    if (!loginIpLimiter.allow(req.ip ?? '')) return void res.status(429).json({ error: '로그인 시도가 너무 많습니다. 잠시 후 다시 시도하세요.' })
     const name = typeof req.body?.name === 'string' ? req.body.name : ''
     const password = typeof req.body?.password === 'string' ? req.body.password : ''
     const limiterKey = `${req.ip}|${name}`
@@ -162,16 +166,21 @@ export function createApprovalDesk(deps: ApprovalDeps): ApprovalDesk {
     }
     failures.delete(limiterKey)
     const id = randomBytes(32).toString('base64url')
-    const session: Session = { actor: approver!.name, csrf: randomBytes(24).toString('base64url'), expiresAt: t + SESSION_MS }
-    sessions.set(id, session)
-    res.setHeader('Set-Cookie', `${COOKIE}=${id}; HttpOnly; SameSite=Strict; Path=/api; Max-Age=${SESSION_MS / 1000}`)
+    const session: SessionRecord = { id, actor: approver!.name, csrf: randomBytes(24).toString('base64url'), expiresAt: t + SESSION_MS }
+    store.saveSession(session)
+    store.deleteExpiredSessions(t)
+    res.setHeader('Set-Cookie', `${COOKIE}=${id}; HttpOnly; SameSite=Strict; Path=/api; Max-Age=${SESSION_MS / 1000}${cookieFlags(req)}`)
     res.json({ actor: session.actor, csrf: session.csrf })
   })
 
   router.post('/logout', (req, res) => {
+    // 로그아웃도 상태를 바꾸는 요청이라 Host·Origin 검사를 받는다.
+    // 다른 사이트가 몰래 로그아웃시키는 것을 막는다.
+    const bad = trustedRequest(req)
+    if (bad) return void res.status(403).json({ error: bad })
     const id = cookieValue(req.get('cookie'), COOKIE)
-    if (id) sessions.delete(id)
-    res.setHeader('Set-Cookie', `${COOKIE}=; HttpOnly; SameSite=Strict; Path=/api; Max-Age=0`)
+    if (id) store.deleteSession(id)
+    res.setHeader('Set-Cookie', `${COOKIE}=; HttpOnly; SameSite=Strict; Path=/api; Max-Age=0${cookieFlags(req)}`)
     res.json({ ok: true })
   })
 

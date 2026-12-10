@@ -20,7 +20,7 @@ export interface PRFact {
   mergedAt: string | null
   updatedAt: string
   automated: string | null
-  checks: { name: string; status: string; conclusion: string | null; at: string }[]
+  checks: { name: string; status: string; conclusion: string | null; at: string; prSha?: string }[]
 }
 
 /** 저장소별 기본 브랜치 커밋 순서 (0 = 최신) */
@@ -49,9 +49,12 @@ export interface Facts {
 function isAutomated(config: MonitorConfig, author: string, branch: string): string | null {
   const auto = config.github.automation
   if (auto.authors.some((a) => a.toLowerCase() === author.toLowerCase())) return `작성자 ${author}`
+  // 브랜치 비교는 대소문자를 구분하지 않는다 (작성자는 소문자로 비교한다)
+  const lowerBranch = branch.toLowerCase()
   if (auto.branches.some((b) => {
-    if (b.endsWith('*')) return branch.startsWith(b.slice(0, -1))
-    return branch === b
+    const lower = b.toLowerCase()
+    if (lower.endsWith('*')) return lowerBranch.startsWith(lower.slice(0, -1))
+    return lowerBranch === lower
   })) return `브랜치 ${branch}`
   return null
 }
@@ -77,6 +80,9 @@ export function buildFacts(events: StoredEvent[], config: MonitorConfig): Facts 
       const head = p.head as { ref: string; sha: string } | undefined
       const author = user?.login ?? existing?.author ?? ''
       const branch = head?.ref ?? existing?.branch ?? ''
+      const newHeadSha = head?.sha ?? existing?.headSha ?? ''
+      // HEAD가 바뀌면 이전 HEAD의 체크는 무효 — 새 체크가 올 때까지 CI 대기
+      const headChanged = !!existing?.headSha && !!newHeadSha && existing.headSha !== newHeadSha
       prs.set(key, {
         number: num,
         title: (p.title as string) ?? existing?.title ?? '',
@@ -84,13 +90,13 @@ export function buildFacts(events: StoredEvent[], config: MonitorConfig): Facts 
         branch,
         url: (p.html_url as string) ?? existing?.url ?? null,
         repo: e.repo,
-        headSha: head?.sha ?? existing?.headSha ?? '',
+        headSha: newHeadSha,
         mergeSha: (p.merge_commit_sha as string | null) ?? existing?.mergeSha ?? null,
         state: (p.state as string) ?? existing?.state ?? 'open',
         mergedAt: (p.merged_at as string | null) ?? existing?.mergedAt ?? null,
         updatedAt: (p.updated_at as string) ?? existing?.updatedAt ?? '',
         automated: isAutomated(config, author, branch),
-        checks: existing?.checks ?? [],
+        checks: headChanged ? [] : existing?.checks ?? [],
       })
     }
   }
@@ -107,7 +113,7 @@ export function buildFacts(events: StoredEvent[], config: MonitorConfig): Facts 
         const pr = prs.get(`${e.repo}#${prNum}`)
         if (!pr) break
         if (prSha && prSha !== pr.headSha) break
-        pr.checks.push({ name: p.name as string, status: p.status as string, conclusion: p.conclusion as string | null, at: e.occurredAt })
+        pr.checks.push({ name: p.name as string, status: p.status as string, conclusion: p.conclusion as string | null, at: e.occurredAt, prSha })
         break
       }
       case 'main_commits': {
@@ -166,8 +172,11 @@ export function includesCommit(commits: CommitOrder, repo: string, installed: st
   const ia = order.get(a)
   if (ia === undefined) return null
   const ib = order.get(b)
-  // 대상이 수집 범위(최근 N개)보다 오래됐으면 이미 포함된 것으로 본다
-  if (ib === undefined) return true
+  // 대상이 이력에 없으면 판단 불가(null)다. 최근 100개보다 오래된
+  // 병합 커밋인지, 이력에 애초에 없는 커밋(다른 브랜치·포크·잘못된 SHA)인지
+  // 수집된 이력만으로는 구분할 수 없기 때문이다. 모른다고 통과로
+  // 보는 대신 확인 불가로 두는 것이 안전하다.
+  if (ib === undefined) return null
   return ia <= ib
 }
 
@@ -176,7 +185,11 @@ function evaluateCI(pr: PRFact, config: MonitorConfig): CellStatus {
   if (!pr.checks.length) return 'wait'
 
   const latest = new Map<string, { status: string; conclusion: string | null }>()
-  for (const c of pr.checks) latest.set(c.name, { status: c.status, conclusion: c.conclusion })
+  // 체크에 기록된 HEAD가 현재 HEAD와 다르면 무시한다 (예전 HEAD의 결과로 오판 방지)
+  for (const c of pr.checks) {
+    if (c.prSha && c.prSha !== pr.headSha) continue
+    latest.set(c.name, { status: c.status, conclusion: c.conclusion })
+  }
 
   let allPass = true
   let anyFail = false
@@ -209,6 +222,11 @@ export function resolveEnvironments(facts: Facts, config: MonitorConfig, now: st
       const dep = facts.deployments.get(envKey(env.key, repo))
       const agentConfigured = config.agents.some((a) => a.env === env.key)
       const pick = obs ?? (agentConfigured ? undefined : dep)
+      // GitHub 배포 기록은 에이전트 관측과 달리 심장박동이 아니라 사건이다.
+      // 에이전트가 없는 환경의 폴백으로만 쓰이므로, 성공 배포는 그 뒤에
+      // 새 배포가 있기 전까지 설치된 상태로 본다. 그래서 신선도 제한은
+      // 에이전트 관측에만 적용하고, GitHub 기록에는 적용하지 않는다.
+      // (의도된 폴백이다. 에이전트가 있으면 배포 기록은 쓰지 않는다.)
       const fresh = !!pick && (pick.source === 'github' || Date.parse(now) - Date.parse(pick.at) <= limitMs)
       out.push({
         env: env.key,
@@ -317,9 +335,10 @@ export function evaluate(opts: { facts: Facts; config: MonitorConfig; now: strin
       } else {
         const covering = facts.approvals.filter((a) =>
           a.repo === pr.repo && a.env === config.approval.env && pr.mergeSha && includesCommit(facts.commits, pr.repo, a.sha, pr.mergeSha) === true)
-        const ok = covering.find((a) => a.decision === 'ok')
+        // 마지막 결정이 이긴다: OK 뒤에 NG가 오면 반려, NG 뒤에 OK가 오면 승인.
+        // covering은 buildFacts()에서 시간순으로 정렬돼 있어 at(-1)이 가장 최근 결정이다.
         const last = covering.at(-1)
-        if (ok) verify = { stage: 'verify', status: 'pass', text: `승인 완료 · ${ok.actor}`, sha: ok.sha }
+        if (last?.decision === 'ok') verify = { stage: 'verify', status: 'pass', text: `승인 완료 · ${last.actor}`, sha: last.sha }
         else if (production.status === 'pass') verify = { stage: 'verify', status: 'fail', text: '승인 없이 운영 배포', sha: null }
         else if (last?.decision === 'ng') verify = { stage: 'verify', status: 'fail', text: `반려 · ${last.actor}`, sha: last.sha }
         else if (staging.status === 'pass') verify = { stage: 'verify', status: 'wait', text: '승인 대기', sha: null }

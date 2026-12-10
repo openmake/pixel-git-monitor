@@ -105,6 +105,7 @@ interface Guard extends Walker {
 
 interface Drone {
   env: string
+  repo: string
   home: Pt
   x: number
   y: number
@@ -208,22 +209,26 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
       else boxes.delete(b.key)
     }
 
-    // 관측 드론: staging·운영 환경마다 한 대
+    // 관측 드론: 저장소×환경 조합마다 한 대. 환경 키만으로 구분하면
+    // 저장소가 2개일 때 staging 드론이 하나뿐이라 관측 변화가 섞인다.
     for (const env of next.environments) {
       if (env.role === 'dev') continue
+      const key = `${env.env}|${env.repo}`
       const i = stageIndex(env.role === 'production' ? 'production' : 'staging')
-      let d = drones.find((x) => x.env === env.env)
+      let d = drones.find((x) => x.env === env.env && x.repo === env.repo)
       if (!d) {
-        const home = { x: colX(i) + 12, y: MACHINE_Y - 4 }
-        d = { env: env.env, home, x: home.x, y: home.y, flying: null, carrying: false, stale: false }
+        // 같은 단계의 다른 저장소 드론과 겹치지 않게 집을 옆으로 띄운다
+        const siblings = drones.filter((x) => x.env === env.env).length
+        const home = { x: colX(i) + 12 + siblings * 10, y: MACHINE_Y - 4 }
+        d = { env: env.env, repo: env.repo, home, x: home.x, y: home.y, flying: null, carrying: false, stale: false }
         drones.push(d)
       }
       d.stale = !env.fresh || env.source !== 'agent'
-      if (!first && env.source === 'agent' && env.observedAt && env.observedAt !== prevObserved.get(env.env) && !d.flying) {
+      if (!first && env.source === 'agent' && env.observedAt && env.observedAt !== prevObserved.get(key) && !d.flying) {
         d.flying = 'out'
         d.carrying = true
       }
-      prevObserved.set(env.env, env.observedAt)
+      prevObserved.set(key, env.observedAt)
     }
 
     // 위조 봉투: 거부 수가 늘면 출하장 문으로 날아들어 경비원에게 막힌다

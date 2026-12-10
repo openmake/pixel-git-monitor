@@ -17,6 +17,8 @@ The screen is available in **English and Korean**. It follows the browser langua
 
 ## Quick start
 
+Requires **Node 24 or later** — the server uses the built-in `node:sqlite` module, which became stable in Node 24. `package.json` declares this in `engines`, and the npm scripts check it before starting (see `scripts/check-node.mjs`).
+
 ```bash
 npm install
 npm run demo      # http://127.0.0.1:4820
@@ -45,14 +47,14 @@ Open the page and enter a GitHub repository address in the **저장소 연결** 
 
 All names and paths below are examples. Adapt them to your own setup.
 
-- Access: <http://127.0.0.1:4820> (to open it on a LAN or external address, add that Host to `approval.allowedHosts`)
+- Access: <http://127.0.0.1:4820> — the server listens on localhost only by default. To open it on a LAN or external address, set `HOST=0.0.0.0` and add that Host to `approval.allowedHosts`.
 - Keep production settings and secrets outside the repository in `~/.config/pixel-git-monitor/` (mode 600).
   - `monitor.config.json`: production settings. Point to it with the `PIXEL_CONFIG` environment variable. The repository's `config/monitor.config.json` is for the demo.
   - `monitor.env`: observation agent HMAC secrets (`PIXEL_AGENT_SECRET_<ENV>`), GitHub webhook secret `PIXEL_WEBHOOK_SECRET`, `PIXEL_CONFIG`
   - `github-token`: GitHub PAT. When empty, collection runs every 30 minutes to stay within the public API limit of 60 requests/hour; when filled, it runs every `collection.resyncMinutes`.
 - pm2: `pm2 start ecosystem.config.cjs` (reads `monitor.env` and `github-token` above and passes them as environment variables)
 - For the PAT, use a fine-grained token limited to the target repository with Read access to `Contents`, `Pull requests`, `Checks`, `Deployments` and `Metadata`. For a public repository, "Public repositories (read-only)" is enough.
-- The observation agent is a single file, `dist/agent/observer.mjs` (Node 20+), built with `npm run build:agent`. Install it on each server and keep it running with launchd.
+- The observation agent is a single file, `dist/agent/observer.mjs` (Node 24+), built with `npm run build:agent`. Install it on each server and keep it running with launchd.
   - e.g. staging `~/deploy/staging/example-app`, production `~/deploy/production/example-app`
   - Install location: `~/.local/share/pixel-git-monitor-agent/` (executable and settings), secret in `~/.config/pixel-git-monitor/agent.env` (600)
   - Example launchd label: `com.example.pixel-agent`, log `~/Library/Logs/pixel-agent.log`
@@ -81,8 +83,9 @@ Manual approval (optional)    ─┘
 | Verification | signed staging observation (or, if enabled, approval record) | **Automatic** (default): the staging install containing the PR is confirmed. **Manual** (`approval.enabled`): an approver OK'd a staging commit that contains the PR |
 | Production | observation agent (otherwise GitHub deployment records) | The installed commit contains the PR's merge commit |
 
-- "Contains" is decided from the order of the latest 100 commits on the default branch. Older merge commits are treated as contained.
+- "Contains" is decided from the order of the latest 100 commits on the default branch. A merge commit outside that range cannot be verified, so the stage becomes unknown instead of passing.
 - If an observation is older than `freshness.observationMinutes`, that stage becomes **unknown** (observation lost).
+- GitHub deployment records are different: they are events, not heartbeats, and are only used when no observation agent is configured for that environment. A successful deployment stays as the installed evidence until a newer deployment replaces it.
 - Verification needs nobody by default. If staging observation is lost, verification becomes **unknown** too; a PR that went to production without passing staging shows verification as not applicable.
 - With manual approval enabled, a PR that reached production without approval shows verification as **failed** (deployed to production without approval).
 
@@ -143,8 +146,10 @@ Set `approval.enabled` to `true` only if you want a person to sign off on stagin
 
 Security:
 - Passwords are hashed with scrypt. More than 5 failed logins within 10 minutes locks the account.
-- Session cookies are HttpOnly and SameSite=Strict.
-- Approval requests check the CSRF token, Origin and Host (`approval.allowedHosts`, default `127.0.0.1:<port>` and `localhost:<port>`).
+- Session cookies are HttpOnly and SameSite=Strict (Secure when served over HTTPS). Sessions are stored in the database, so logins survive a server restart.
+- Approval requests check the CSRF token, Origin and Host (`approval.allowedHosts`, default `127.0.0.1:<port>` and `localhost:<port>`). Logout is checked the same way.
+- Ingest endpoints and logins are rate-limited per IP (`/ingest`: 60 requests/minute; logins: 30 attempts per 10 minutes per IP, plus 5 failed attempts per name per 10 minutes).
+- Secret files (GitHub token file, `monitor.env`) must be readable only by their owner (mode 0600); the server fixes the mode at startup.
 
 ## Environment variables
 
@@ -185,14 +190,14 @@ npm run build && npm start
 ## Tests
 
 ```bash
-npm test          # 62 tests: verdict engine · automatic verification · signature verification · webhook · observation agent · manual approval · repository connection · translations
+npm test          # 89 tests: verdict engine · automatic verification · signature verification · webhook · observation agent · manual approval · repository connection · translations
 npm run typecheck
 ```
 
 ## Known limitations (MVP)
 
 - Manual approval targets a single staging install SHA of the first repository. Approving several repositories separately needs a target-selection UI.
-- Sessions and failed-login records live only in memory, so restarting the server requires logging in again.
+- Failed-login records live only in memory, so a restart resets the per-name lockout counters (sessions themselves are stored in the database and survive restarts).
 - Signature checkpoint statistics count only since the server started.
 
 ## License

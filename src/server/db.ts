@@ -24,6 +24,16 @@ export interface CollectionRun {
   error: string | null
 }
 
+/** 이벤트 보관 기한 — 이보다 오래된 이벤트와 수집 기록은 재동기화 때 지운다 */
+export const EVENT_RETENTION_DAYS = 90
+
+export interface SessionRecord {
+  id: string
+  actor: string
+  csrf: string
+  expiresAt: number
+}
+
 export interface Store {
   insertEvent(e: NewEvent): { id: number | null; duplicate: boolean }
   listEvents(): StoredEvent[]
@@ -32,6 +42,13 @@ export interface Store {
   listCollectionRuns(): CollectionRun[]
   getMeta(key: string): string | null
   setMeta(key: string, value: string): void
+  /** occurredAt이 before보다 오래된 이벤트와 수집 기록을 지우고, 지운 이벤트 수를 반환한다 */
+  pruneEvents(before: string): number
+  /** 승인 세션 — 메모리 Map이 아니라 DB에 두어 재시작 뒤에도 유지한다 */
+  saveSession(s: SessionRecord): void
+  getSession(id: string): SessionRecord | null
+  deleteSession(id: string): void
+  deleteExpiredSessions(nowMs: number): void
   version(): string
   close(): void
 }
@@ -57,6 +74,13 @@ CREATE TABLE IF NOT EXISTS collection_runs (
   error TEXT
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY,
+  actor TEXT NOT NULL,
+  csrf TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_expires ON sessions (expires_at);
 `
 
 interface EventRow {
@@ -72,6 +96,14 @@ interface EventRow {
 }
 
 function toEvent(r: EventRow): StoredEvent {
+  // 손상된 페이로드 하나가 전체 /api/matrix를 터뜨리지 않게 격리한다.
+  // 파싱에 실패한 이벤트는 빈 페이로드로 두고, 판정 로직이 건너뛰게 한다.
+  let payload: unknown = {}
+  try {
+    payload = JSON.parse(r.payload)
+  } catch {
+    console.warn(`[db] 손상된 이벤트 페이로드를 건너뜁니다 (id=${r.id}, type=${r.type})`)
+  }
   return {
     id: r.id,
     source: r.source,
@@ -81,7 +113,7 @@ function toEvent(r: EventRow): StoredEvent {
     repo: r.repo,
     occurredAt: r.occurred_at,
     receivedAt: r.received_at,
-    payload: JSON.parse(r.payload),
+    payload,
   }
 }
 
@@ -120,6 +152,24 @@ export function openStore(dataDir: string): Store {
     listCollectionRuns() {
       const rows = db.prepare('SELECT * FROM collection_runs ORDER BY at, id').all() as unknown as { id: number; repo: string; ok: number; at: string; error: string | null }[]
       return rows.map((r) => ({ ...r, ok: r.ok === 1 }))
+    },
+    pruneEvents(before) {
+      const res = db.prepare('DELETE FROM events WHERE occurred_at < ?').run(before)
+      db.prepare('DELETE FROM collection_runs WHERE at < ?').run(before)
+      return Number(res.changes)
+    },
+    saveSession(s) {
+      db.prepare('INSERT INTO sessions (id, actor, csrf, expires_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET actor = excluded.actor, csrf = excluded.csrf, expires_at = excluded.expires_at').run(s.id, s.actor, s.csrf, s.expiresAt)
+    },
+    getSession(id) {
+      const row = db.prepare('SELECT id, actor, csrf, expires_at FROM sessions WHERE id = ?').get(id) as { id: string; actor: string; csrf: string; expires_at: number } | undefined
+      return row ? { id: row.id, actor: row.actor, csrf: row.csrf, expiresAt: row.expires_at } : null
+    },
+    deleteSession(id) {
+      db.prepare('DELETE FROM sessions WHERE id = ?').run(id)
+    },
+    deleteExpiredSessions(nowMs) {
+      db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(nowMs)
     },
     getMeta(key) {
       const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as { value: string } | undefined

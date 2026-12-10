@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { postSubmission } from '../src/agent/client'
+import { postSubmission, seqGenerator } from '../src/agent/client'
 import { createObserver } from '../src/agent/observer'
+import { createRateLimiter } from '../src/server/rateLimit'
 import { signGithub, signSubmission } from '../src/shared/sign'
 import type { MatrixResponse } from '../src/shared/types'
 import { REPO, SECRETS, sha, startServer, testConfig } from './helpers'
@@ -83,6 +84,31 @@ describe('관측 에이전트 서명 검증', () => {
     expect((await postSubmission(opts, obs({ seq: 12, sha: 'not-a-sha' }))).status).toBe(400)
   })
 
+  it('재시작해도 seq가 이전 번호보다 작아지지 않는다', () => {
+    let now = 1_700_000_000_000
+    const first = seqGenerator(() => now)
+    const a = first()
+    const b = first()
+    expect(b).toBeGreaterThan(a)
+    // 마지막 제출 1초 뒤에 재시작해도 새 생성기의 첫 번호가 이전보다 크다
+    now += 1000
+    const restarted = seqGenerator(() => now)
+    expect(restarted()).toBeGreaterThan(b)
+    // 시각이 흐르면 번호도 따라 오른다
+    now += 60_000
+    expect(restarted()).toBe(now)
+  })
+
+  it('속도 제한을 넘기면 429로 거부한다', async () => {
+    const s = await startServer(testConfig(), { app: { ingestRateLimit: { windowMs: 60_000, max: 3 } } })
+    close = s.close
+    const opts = { monitorUrl: s.base, keyId: 'stg-key', secret: 'wrong' }
+    expect((await postSubmission(opts, obs())).status).toBe(401)
+    expect((await postSubmission(opts, obs())).status).toBe(401)
+    expect((await postSubmission(opts, obs())).status).toBe(401)
+    expect((await postSubmission(opts, obs())).status).toBe(429)
+  })
+
   it('관측 에이전트가 설치 SHA를 서명해 보고한다', async () => {
     const s = await setup()
     const observer = createObserver(
@@ -120,5 +146,44 @@ describe('GitHub 웹훅 서명 검증', () => {
     const m = await (await fetch(`${s.base}/api/matrix`)).json() as MatrixResponse
     expect(m.rows).toHaveLength(0)
     expect(m.security.rejected).toBe(2)
+  })
+
+  it('deployment_status에 deployment가 없으면 400으로 거부한다 (500 아님)', async () => {
+    const s = await setup()
+    const body = JSON.stringify({
+      repository: { full_name: REPO, default_branch: 'main' },
+      deployment_status: { state: 'success', updated_at: new Date().toISOString() },
+    })
+    const res = await fetch(`${s.base}/ingest/github`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-github-event': 'deployment_status', 'x-github-delivery': 'd-deploy-1', 'x-hub-signature-256': signGithub(SECRETS.WEBHOOK_SECRET!, body) },
+      body,
+    })
+    expect(res.status).toBe(400)
+  })
+
+  it('deployment가 있는 성공 배포 상태는 받아들인다', async () => {
+    const s = await setup()
+    const body = JSON.stringify({
+      repository: { full_name: REPO, default_branch: 'main' },
+      deployment: { id: 9, sha: sha('a'), environment: 'staging' },
+      deployment_status: { state: 'success', updated_at: new Date().toISOString() },
+    })
+    const res = await fetch(`${s.base}/ingest/github`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-github-event': 'deployment_status', 'x-github-delivery': 'd-deploy-2', 'x-hub-signature-256': signGithub(SECRETS.WEBHOOK_SECRET!, body) },
+      body,
+    })
+    expect(res.status).toBe(202)
+  })
+})
+
+describe('속도 제한기', () => {
+  it('한도를 넘기면 거부하고, 다른 키는 따로 센다', () => {
+    const limiter = createRateLimiter({ windowMs: 60_000, max: 2 })
+    expect(limiter.allow('a')).toBe(true)
+    expect(limiter.allow('a')).toBe(true)
+    expect(limiter.allow('a')).toBe(false)
+    expect(limiter.allow('b')).toBe(true)
   })
 })

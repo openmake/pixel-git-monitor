@@ -1,4 +1,4 @@
-import type { ApprovalStatus, EnvStatus, MatrixResponse, MatrixRow, MetaResponse, Overall, ReposResponse, SecurityStatus } from '../shared/types'
+import type { ApprovalStatus, CollectionStatus, EnvStatus, MatrixResponse, MatrixRow, MetaResponse, Overall, ReposResponse, SecurityStatus } from '../shared/types'
 import { createScene, H, stageCenterX, W, type Scene } from './factory'
 import { detectLang, getLang, overallName, setLang, stageName, t, trServer, type Lang } from '../shared/i18n'
 
@@ -140,17 +140,20 @@ canvas.addEventListener('click', (ev) => {
 
 interface Attention { cls: 'fail' | 'wait' | 'unknown' | 'ok'; text: string; href: string | null }
 
+// PR 행 DOM id: 번호만 쓰면 다른 저장소의 같은 번호와 충돌한다. 저장소를 함께 쓴다.
+const prRowId = (row: MatrixRow) => `pr-${row.repo.replace(/[^A-Za-z0-9_-]/g, '-')}-${row.number}`
+
 function attentionItems(d: MatrixResponse): Attention[] {
   const items: Attention[] = []
   const fails = d.rows.filter((r) => r.overall === 'fail')
-  if (fails.length) items.push({ cls: 'fail', text: t('✕ 실패 {n}건 · #{num} {title}', { n: fails.length, num: fails[0]!.number, title: fails[0]!.title }), href: `#pr-${fails[0]!.number}` })
+  if (fails.length) items.push({ cls: 'fail', text: t('✕ 실패 {n}건 · #{num} {title}', { n: fails.length, num: fails[0]!.number, title: fails[0]!.title }), href: `#${prRowId(fails[0]!)}` })
 
   const verifying = d.rows.filter((r) => r.station === 'verify')
   const a = d.approval
   if (a.enabled && a.target && !a.decided) items.push({ cls: 'wait', text: t('… 승인 대기 · {env} {sha}', { env: a.env, sha: short(a.target.sha) }) + (verifying.length ? t(' (PR {n}건)', { n: verifying.length }) : ''), href: '#approvalPanel' })
 
   const unknown = d.rows.filter((r) => r.overall === 'unknown')
-  if (unknown.length) items.push({ cls: 'unknown', text: t('? 확인 불가 {n}건 · #{num}', { n: unknown.length, num: unknown[0]!.number }), href: `#pr-${unknown[0]!.number}` })
+  if (unknown.length) items.push({ cls: 'unknown', text: t('? 확인 불가 {n}건 · #{num}', { n: unknown.length, num: unknown[0]!.number }), href: `#${prRowId(unknown[0]!)}` })
 
   // 개발(local)은 보고를 받은 적이 있을 때만 끊김을 알린다
   const lost = d.environments.filter((e) => (e.role !== 'dev' || e.sha) && (!e.sha || !e.fresh))
@@ -159,11 +162,18 @@ function attentionItems(d: MatrixResponse): Attention[] {
   const forged = d.security.recent.filter((r) => !r.ok && ageSec(r.at) < 600)
   if (forged.length) items.push({ cls: 'fail', text: t('✕ 서명 거부 {n}건 (최근 10분)', { n: forged.length }), href: '#secPanel' })
 
-  const run = d.collection[0]
   const lateSec = (meta?.resyncMinutes ?? 5) * 60 * 2
   if (meta?.demo) return items // 데모는 GitHub 수집을 하지 않는다
-  if (run?.ok === false) items.push({ cls: 'fail', text: t('✕ GitHub 수집 실패'), href: null })
-  else if (run?.lastRunAt && ageSec(run.lastRunAt) > lateSec) items.push({ cls: 'wait', text: t('GitHub 수집 지연 · {ago}', { ago: ago(run.lastRunAt) }), href: null })
+  // 수집 상태는 첫 저장소만 보지 않고 모든 저장소를 본다
+  const failed = d.collection.filter((r) => r.ok === false)
+  if (failed.length) items.push({ cls: 'fail', text: t('✕ GitHub 수집 실패 · {repos}', { repos: failed.map((r) => r.repo).join(', ') }), href: null })
+  else {
+    const late = d.collection.filter((r) => r.lastRunAt && ageSec(r.lastRunAt) > lateSec)
+    if (late.length) {
+      const oldest = late.reduce((a, b) => (a.lastRunAt! < b.lastRunAt! ? a : b))
+      items.push({ cls: 'wait', text: t('GitHub 수집 지연 · {repos} {ago}', { repos: late.map((r) => r.repo).join(', '), ago: ago(oldest.lastRunAt) }), href: null })
+    }
+  }
 
   return items
 }
@@ -205,7 +215,7 @@ function renderPRList(container: HTMLElement, rows: MatrixRow[]) {
   let html = `<div class="pr-row header"><div>PR</div><div>${t('제목')}</div>${stages.map((s) => `<div>${esc(stageName(s.key, s.label))}</div>`).join('')}</div>`
   if (!active.length) html += `<div class="empty-state small">${t('진행 중인 PR이 없습니다')}</div>`
   for (const row of shown) {
-    html += `<div class="pr-row overall-${row.overall}" id="pr-${row.number}">`
+    html += `<div class="pr-row overall-${row.overall}" id="${prRowId(row)}">`
     html += `<div class="pr-cell number">#${row.number}</div>`
     const title = row.url ? `<a href="${esc(row.url)}" target="_blank" rel="noopener">${esc(row.title)}</a>` : esc(row.title)
     html += `<div class="pr-cell title-cell"><span class="title-text">${title}</span> <span class="author">@${esc(row.author)}</span>${row.automated ? ` <span class="bot">${t('봇')}</span>` : ''}<span class="overall-text ${row.overall}">${STATUS_ICON[row.overall]} ${esc(overallName(row.overall, row.overallText))}</span></div>`
@@ -496,7 +506,17 @@ function renderSummary(el: HTMLElement, d: MatrixResponse, items: Attention[]) {
 // ---- 메인 루프 ----
 
 async function init() {
-  meta = await fetchJson<MetaResponse>('/api/meta')
+  try {
+    meta = await fetchJson<MetaResponse>('/api/meta')
+  } catch (err) {
+    // 서버가 잠깐 안 뜨면 첫 /api/meta 호출이 던져서 화면이 빈 채로 멈춘다.
+    // 이 경우 setInterval도 안 걸리므로, 상태를 보여 주고 5초 뒤 다시 시도한다.
+    console.error('초기 로딩 실패:', err)
+    const syncEl = document.getElementById('lastSync')
+    if (syncEl) { syncEl.textContent = t('서버 연결 끊김'); syncEl.classList.add('bad') }
+    setTimeout(init, 5000)
+    return
+  }
   const titleEl = document.getElementById('title')
   if (titleEl && meta) titleEl.textContent = meta.title
   document.title = `${meta.title} — ${t('공장')}`
@@ -536,13 +556,17 @@ async function refresh() {
     scrollToStage(focus)
 
     const syncEl = document.getElementById('lastSync')
-    const run = data.collection[0]
+    // 수집 칩도 첫 저장소만 보지 않는다: 실패가 하나라도 있으면 실패,
+    // 지연은 가장 오래된 수집 시각으로 판단한다
+    const failedRun = data.collection.find((r) => r.ok === false)
+    const withRun = data.collection.filter((r) => r.lastRunAt)
+    const oldestRun = withRun.reduce<CollectionStatus | undefined>((a, b) => (!a || b.lastRunAt! < a.lastRunAt! ? b : a), undefined)
     if (syncEl) {
-      const late = !!run?.lastRunAt && ageSec(run.lastRunAt) > (meta?.resyncMinutes ?? 5) * 60 * 2
-      syncEl.textContent = run?.lastRunAt ? t('GitHub 수집 {ago}', { ago: ago(run.lastRunAt) }) + (run.ok === false ? t(' · 실패') : '') : t('GitHub 수집 대기 중')
-      syncEl.classList.toggle('bad', run?.ok === false)
-      syncEl.classList.toggle('warn', run?.ok !== false && late)
-      syncEl.title = run?.error ? trServer(run.error) : (late ? t('수집 주기({m}분)의 2배가 지났습니다', { m: meta?.resyncMinutes ?? 5 }) : '')
+      const late = !!oldestRun?.lastRunAt && ageSec(oldestRun.lastRunAt) > (meta?.resyncMinutes ?? 5) * 60 * 2
+      syncEl.textContent = oldestRun?.lastRunAt ? t('GitHub 수집 {ago}', { ago: ago(oldestRun.lastRunAt) }) + (failedRun ? t(' · 실패') : '') : t('GitHub 수집 대기 중')
+      syncEl.classList.toggle('bad', !!failedRun)
+      syncEl.classList.toggle('warn', !failedRun && late)
+      syncEl.title = failedRun?.error ? trServer(failedRun.error) : (late ? t('수집 주기({m}분)의 2배가 지났습니다', { m: meta?.resyncMinutes ?? 5 }) : '')
     }
     const countEl = document.getElementById('prCount')
     if (countEl) countEl.textContent = t('PR {n}개', { n: data.rows.length })

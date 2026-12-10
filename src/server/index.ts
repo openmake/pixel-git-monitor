@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs'
+import { chmodSync, readFileSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { createApp } from './app'
 import { defaultDataDir, loadConfig } from './config'
 import { openStore } from './db'
@@ -9,8 +11,14 @@ const config = loadConfig()
 const store = openStore(defaultDataDir())
 // 화면에서 연결한 저장소 목록(DB)이 있으면 설정 파일 대신 쓴다
 initRepos(config, store)
+// 기본은 이 컴퓨터(127.0.0.1)에서만 듣는다. 읽기 API에 인증이 없어서
+// 0.0.0.0으로 열어 두면 같은 네트워크의 누구나 PR 목록을 볼 수 있다.
+// 다른 기기에서 보고 싶으면 HOST=0.0.0.0 으로 명시적으로 열 것.
 const port = Number(process.env['PORT'] || 4820)
-const host = process.env['HOST'] || '0.0.0.0'
+const host = process.env['HOST'] || '127.0.0.1'
+if (host !== '127.0.0.1' && host !== 'localhost') {
+  console.warn(`[pixel-monitor] 경고: ${host}:${port} 로 외부에 열려 있습니다. 읽기 API(/api/matrix 등)에 인증이 없으니 필요한 경우에만 여세요.`)
+}
 const extraHosts = (process.env['PIXEL_ALLOWED_HOSTS'] ?? '').split(',').map((h) => h.trim()).filter(Boolean)
 if (extraHosts.length) {
   const baseHosts = config.approval.allowedHosts?.length ? config.approval.allowedHosts : [`127.0.0.1:${port}`, `localhost:${port}`]
@@ -19,12 +27,31 @@ if (extraHosts.length) {
 
 console.log(`[pixel-monitor] 감시 대상: ${config.repos.length ? config.repos.join(', ') : '없음 — 화면에서 GitHub 저장소 주소를 입력해 연결하세요'}`)
 
+// 비밀 파일은 0600(소유자만 읽기)이어야 한다. 문서에만 적혀 있고 강제하지
+// 않으면, 토큰·비밀값이 담긴 파일이 다른 사용자에게 그대로 읽힌다.
+function enforceSecretFileMode(path: string, label: string): void {
+  try {
+    if ((statSync(path).mode & 0o077) !== 0) {
+      chmodSync(path, 0o600)
+      console.log(`[pixel-monitor] ${label} 권한을 0600으로 바꿨습니다: ${path}`)
+    }
+  } catch (err) {
+    // 파일이 없으면 할 일이 없다. 그 밖의 오류만 알린다.
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      console.warn(`[pixel-monitor] ${label} 권한을 확인하지 못했습니다: ${path} (${(err as Error).message})`)
+    }
+  }
+}
+const configDir = join(process.env['XDG_CONFIG_HOME'] ?? join(homedir(), '.config'), 'pixel-git-monitor')
+enforceSecretFileMode(join(configDir, 'monitor.env'), 'monitor.env')
+
 // GitHub 재동기화
 const tokenPath = process.env[config.github.tokenEnv]
 let reader: GithubReader
 if (tokenPath) {
   try {
     const token = readFileSync(tokenPath, 'utf8').trim()
+    enforceSecretFileMode(tokenPath, 'GitHub 토큰 파일')
     reader = createTokenReader({ token, baseUrl: config.github.apiBaseUrl })
     console.log('[resync] 토큰 파일로 재동기화합니다.')
   } catch {
@@ -34,7 +61,9 @@ if (tokenPath) {
   }
 } else {
   reader = createPublicReader(config.github.apiBaseUrl)
-  // public API는 시간당 60회다. 재동기화 1회에 20여 회를 쓰므로, 토큰이 없으면 주기를 늘려 한도를 지킨다.
+  // public API는 시간당 60회다. 재동기화 1회는 저장소 1개당 최대 30여 회를 쓴다
+  // (PR 1 + 체크 최대 20 + 배포 상태 최대 9 + 저장소·커밋 2). 토큰이 없으면
+  // 주기를 늘려 한도를 지킨다.
   const fallbackMinutes = Math.max(30, config.collection.resyncMinutes)
   if (fallbackMinutes !== config.collection.resyncMinutes) {
     config.collection.resyncMinutes = fallbackMinutes
