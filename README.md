@@ -52,7 +52,43 @@ All names and paths below are examples. Adapt them to your own setup.
   - `monitor.config.json`: production settings. Point to it with the `PIXEL_CONFIG` environment variable. The repository's `config/monitor.config.json` is for the demo.
   - `monitor.env`: observation agent HMAC secrets (`PIXEL_AGENT_SECRET_<ENV>`), GitHub webhook secret `PIXEL_WEBHOOK_SECRET`, `PIXEL_CONFIG`
   - `github-token`: GitHub PAT. When empty, collection runs every 30 minutes to stay within the public API limit of 60 requests/hour; when filled, it runs every `collection.resyncMinutes`.
-- pm2: `pm2 start ecosystem.config.cjs` (reads `monitor.env` and `github-token` above and passes them as environment variables)
+- pm2: `pm2 start ecosystem.config.cjs` (reads `monitor.env` and `github-token` above and passes them as environment variables). `pm2 start` alone does **not** survive a reboot — also register it for boot and save the process list:
+  ```bash
+  pm2 start ecosystem.config.cjs
+  pm2 startup        # run the command it prints to register auto-start at boot
+  pm2 save           # save the process list so it is restored after a reboot
+  pm2 list           # check that pixel-git-monitor is online
+  ```
+- launchd (instead of pm2): save the example below as `~/Library/LaunchAgents/cc.openmake.pixel-git-monitor.plist` — replace `/Users/<your-username>/openmake/pixel_git` with your own checkout path (launchd does not expand `~`, so use an absolute path). It runs `scripts/monitor-run.sh`, which reads `monitor.env` and `github-token` above.
+  ```xml
+  <?xml version="1.0" encoding="UTF-8"?>
+  <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+  <plist version="1.0">
+  <dict>
+    <key>Label</key>
+    <string>cc.openmake.pixel-git-monitor</string>
+    <key>ProgramArguments</key>
+    <array>
+      <string>/Users/<your-username>/openmake/pixel_git/scripts/monitor-run.sh</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/Users/<your-username>/Library/Logs/pixel-git-monitor.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/<your-username>/Library/Logs/pixel-git-monitor.err</string>
+  </dict>
+  </plist>
+  ```
+  Then register it with launchd and verify it is actually loaded:
+  ```bash
+  launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/cc.openmake.pixel-git-monitor.plist
+  launchctl list | grep pixel-git-monitor   # shows the service when loaded; empty means not loaded
+  launchctl kickstart -k gui/$(id -u)/cc.openmake.pixel-git-monitor   # restart
+  ```
+  A plist file existing does **not** mean the service is running: if `launchctl list` shows nothing, the plist was never loaded — register it with `launchctl bootstrap` above and confirm with `launchctl list` (or `launchctl print gui/$(id -u)/cc.openmake.pixel-git-monitor`). If bootstrap reports "already bootstrapped", run `launchctl bootout gui/$(id -u)/cc.openmake.pixel-git-monitor` first, then bootstrap again. Logs go to `~/Library/Logs/pixel-git-monitor.log` / `.err` (the paths in the example plist).
 - For the PAT, use a fine-grained token limited to the target repository with Read access to `Contents`, `Pull requests`, `Checks`, `Deployments` and `Metadata`. For a public repository, "Public repositories (read-only)" is enough.
 - The observation agent is a single file, `dist/agent/observer.mjs` (Node 24+), built with `npm run build:agent`. Install it on each server and keep it running with launchd.
   - e.g. staging `~/deploy/staging/example-app`, production `~/deploy/production/example-app`
@@ -79,13 +115,13 @@ Manual approval (optional)    ─┘
 |---|---|---|
 | Development | PR | Merged (an open PR is "in development" and does not block the overall verdict) |
 | CI checks | check runs | All required checks in `github.checks` succeeded |
-| Staging | observation agent (otherwise GitHub deployment records) | The installed commit contains the PR's merge commit |
+| Staging | observation agent (or GitHub deployment records if the observation is stale or no agent is configured) | The installed commit contains the PR's merge commit |
 | Verification | signed staging observation (or, if enabled, approval record) | **Automatic** (default): the staging install containing the PR is confirmed. **Manual** (`approval.enabled`): an approver OK'd a staging commit that contains the PR |
-| Production | observation agent (otherwise GitHub deployment records) | The installed commit contains the PR's merge commit |
+| Production | observation agent (or GitHub deployment records if the observation is stale or no agent is configured) | The installed commit contains the PR's merge commit |
 
-- "Contains" is decided from the order of the latest 100 commits on the default branch. A merge commit outside that range cannot be verified, so the stage becomes unknown instead of passing.
-- If an observation is older than `freshness.observationMinutes`, that stage becomes **unknown** (observation lost).
-- GitHub deployment records are different: they are events, not heartbeats, and are only used when no observation agent is configured for that environment. A successful deployment stays as the installed evidence until a newer deployment replaces it.
+- "Contains" is decided from the order of the default branch's collected commit history. Each collection takes the latest 100 commits, and the collected snapshots are combined, so the history reaches back up to the 90-day retention instead of a single 100-commit window. A merge commit found in no collected snapshot cannot be verified, so the stage becomes unknown instead of passing.
+- If an observation is older than `freshness.observationMinutes`, that stage falls back to the GitHub deployment record when one exists (shown with source `github`); only when there is no deployment record does it become **unknown** (observation lost).
+- GitHub deployment records are different: they are events, not heartbeats, and are used when no observation agent is configured for that environment, or when the latest observation is older than the freshness limit (stale). A successful deployment stays as the installed evidence until a newer deployment replaces it.
 - Verification needs nobody by default. If staging observation is lost, verification becomes **unknown** too; a PR that went to production without passing staging shows verification as not applicable.
 - With manual approval enabled, a PR that reached production without approval shows verification as **failed** (deployed to production without approval).
 
@@ -190,7 +226,7 @@ npm run build && npm start
 ## Tests
 
 ```bash
-npm test          # 89 tests: verdict engine · automatic verification · signature verification · webhook · observation agent · manual approval · repository connection · translations
+npm test          # 148 tests: verdict engine · automatic verification · signature verification · webhook · observation agent · manual approval · repository connection · translations
 npm run typecheck
 ```
 

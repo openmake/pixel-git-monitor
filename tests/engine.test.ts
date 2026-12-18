@@ -136,6 +136,30 @@ describe('db', () => {
     expect(events[0]!.payload).toEqual({})
     store.close()
   })
+
+  it('pruneEvents는 승인·배포 이벤트를 지우지 않는다', () => {
+    const store = openStore(':memory:')
+    const old = '2025-08-01T00:00:00Z'
+    const recent = '2026-01-01T00:00:00Z'
+    const insert = (type: string, at: string, dedup: string) => store.insertEvent({
+      source: 'resync', dedupKey: dedup, type, actor: null, repo: 'test/repo',
+      occurredAt: at, receivedAt: at, payload: '{}',
+    })
+    insert('approval', old, 'appr:old')
+    insert('deployment', old, 'depl:old')
+    insert('pull_request', old, 'pr:old')
+    insert('check_run', old, 'check:old')
+    insert('pull_request', recent, 'pr:new')
+
+    // 오래된 PR·체크만 지우고, 승인(결정 기록)과 배포(설치 근거)는 남긴다
+    expect(store.pruneEvents('2025-12-01T00:00:00Z')).toBe(2)
+    const types = store.listEvents().map((e) => e.type)
+    expect(types).toContain('approval')
+    expect(types).toContain('deployment')
+    expect(types).not.toContain('check_run')
+    expect(store.listEvents()).toHaveLength(3)
+    store.close()
+  })
 })
 
 describe('engine', () => {
@@ -170,6 +194,42 @@ describe('engine', () => {
     expect(result.rows).toHaveLength(1)
     expect(result.rows[0]!.cells[0]!.status).toBe('run') // dev = 개발 중
     expect(result.rows[0]!.overall).toBe('wait') // CI 대기
+    store.close()
+  })
+
+  it('행에 open 플래그를 담는다 (열린 PR true, 병합된 PR false)', () => {
+    const store = openStore(':memory:')
+    const config = validateConfig(minConfig)
+    const now = new Date().toISOString()
+
+    const prEvent = (number: number, merged: boolean) => ({
+      source: 'resync' as const,
+      dedupKey: `pr:test/repo#${number}`,
+      type: 'pull_request' as const,
+      actor: 'dev',
+      repo: 'test/repo',
+      occurredAt: now,
+      receivedAt: now,
+      payload: JSON.stringify({
+        number,
+        title: `PR ${number}`,
+        user: { login: 'dev' },
+        head: { ref: `feat/${number}`, sha: `sha${number}` },
+        html_url: null,
+        state: merged ? 'closed' : 'open',
+        merged_at: merged ? now : null,
+        merge_commit_sha: merged ? `merge${number}` : null,
+        updated_at: now,
+      }),
+    })
+    store.insertEvent(prEvent(1, false))
+    store.insertEvent(prEvent(2, true))
+
+    const result = evaluate({ facts: buildFacts(store.listEvents(), config), config, now })
+    expect(result.rows).toHaveLength(2)
+    const byNumber = new Map(result.rows.map((r) => [r.number, r]))
+    expect(byNumber.get(1)!.open).toBe(true)
+    expect(byNumber.get(2)!.open).toBe(false)
     store.close()
   })
 
@@ -505,6 +565,245 @@ describe('engine', () => {
     expect(result.factory.totalPRs).toBe(2)
     expect(result.factory.stages[1]!.failCount).toBe(1) // CI 단계 실패 1
     expect(result.factory.stages[1]!.runCount).toBe(1)   // CI 단계 가동 1
+    store.close()
+  })
+})
+
+describe('C3: 끊긴 관측은 GitHub 배포 기록으로 폴백한다', () => {
+  const agentsConfig = () => validateConfig({
+    ...minConfig,
+    agents: [
+      { keyId: 'stg-key', env: 'stg', secretEnv: 'STG_SECRET' },
+      { keyId: 'prod-key', env: 'prod', secretEnv: 'PROD_SECRET' },
+    ],
+  })
+  const ev = (store: ReturnType<typeof openStore>, type: string, payload: unknown, at: string, dedup: string, actor: string | null = null) => store.insertEvent({
+    source: 'resync', dedupKey: dedup, type, actor, repo: 'test/repo',
+    occurredAt: at, receivedAt: at, payload: JSON.stringify(payload),
+  })
+
+  it('관측이 끊겼으면 GitHub 배포 기록으로 폴백한다 (source github, fresh)', () => {
+    const store = openStore(':memory:')
+    const config = agentsConfig()
+    const mergeSha = 'deadbeef'
+    const now = '2026-01-01T02:00:00Z'
+    ev(store, 'pull_request', {
+      number: 30, title: 'Fallback PR', user: { login: 'dev' },
+      head: { ref: 'feat/fallback', sha: 'abc123' }, html_url: null,
+      state: 'closed', merged_at: '2026-01-01T00:00:00Z', merge_commit_sha: mergeSha, updated_at: now,
+    }, now, 'pr:test/repo#30', 'dev')
+    // 2시간 전 staging 관측 — 신선도 5분을 넘겨 stale이다
+    ev(store, 'observation', { env: 'stg', sha: mergeSha, key_id: 'stg-key' }, '2026-01-01T00:00:00Z', 'obs:stale')
+    // 1분 전 GitHub 성공 배포
+    ev(store, 'deployment', { id: 1, sha: mergeSha, environment: 'stg' }, '2026-01-01T01:59:00Z', 'deploy:1')
+
+    const result = evaluate({ facts: buildFacts(store.listEvents(), config), config, now })
+    const env = result.environments.find((e) => e.env === 'stg')!
+    expect(env.source).toBe('github')
+    expect(env.fresh).toBe(true)
+    expect(result.rows[0]!.cells[2]!.status).toBe('pass') // staging 설치됨
+    store.close()
+  })
+
+  it('관측이 신선하면 배포 기록보다 관측을 우선한다', () => {
+    const store = openStore(':memory:')
+    const config = agentsConfig()
+    const now = '2026-01-01T02:00:00Z'
+    ev(store, 'observation', { env: 'stg', sha: 'a'.repeat(40), key_id: 'stg-key' }, '2026-01-01T01:59:00Z', 'obs:fresh')
+    ev(store, 'deployment', { id: 1, sha: 'b'.repeat(40), environment: 'stg' }, '2026-01-01T01:58:00Z', 'deploy:1')
+
+    const result = evaluate({ facts: buildFacts(store.listEvents(), config), config, now })
+    const env = result.environments.find((e) => e.env === 'stg')!
+    expect(env.source).toBe('agent')
+    expect(env.sha).toBe('a'.repeat(40))
+    expect(env.fresh).toBe(true)
+    store.close()
+  })
+
+  it('관측이 끊겼고 배포 기록도 없으면 관측 끊김으로 남는다', () => {
+    const store = openStore(':memory:')
+    const config = agentsConfig()
+    const now = '2026-01-01T02:00:00Z'
+    ev(store, 'observation', { env: 'stg', sha: 'a'.repeat(40), key_id: 'stg-key' }, '2026-01-01T00:00:00Z', 'obs:stale')
+
+    const result = evaluate({ facts: buildFacts(store.listEvents(), config), config, now })
+    const env = result.environments.find((e) => e.env === 'stg')!
+    expect(env.source).toBe('agent')
+    expect(env.fresh).toBe(false)
+    store.close()
+  })
+})
+
+describe('C6: merge_commit_sha가 null인 병합 PR의 폴백', () => {
+  const mergedNullPr = (store: ReturnType<typeof openStore>, at: string) => store.insertEvent({
+    source: 'resync', dedupKey: 'pr:test/repo#40', type: 'pull_request',
+    actor: 'dev', repo: 'test/repo', occurredAt: at, receivedAt: at,
+    payload: JSON.stringify({
+      number: 40, title: 'Null merge PR', user: { login: 'dev' },
+      head: { ref: 'feat/nullmerge', sha: 'abc123' }, html_url: null,
+      state: 'closed', merged_at: '2026-01-01T00:00:00Z', merge_commit_sha: null, updated_at: at,
+    }),
+  })
+  const observe = (store: ReturnType<typeof openStore>, sha: string, at: string) => store.insertEvent({
+    source: 'resync', dedupKey: `obs:${sha}`, type: 'observation',
+    actor: null, repo: 'test/repo', occurredAt: at, receivedAt: at,
+    payload: JSON.stringify({ env: 'stg', sha, key_id: 'stg-key' }),
+  })
+  const stagingOf = (store: ReturnType<typeof openStore>, now: string) => {
+    const config = validateConfig(minConfig)
+    const result = evaluate({ facts: buildFacts(store.listEvents(), config), config, now })
+    return result.rows[0]!.cells.find((c) => c.stage === 'staging')!
+  }
+
+  it('병합 이후 수집된 기본 브랜치 tip을 병합 커밋으로 쓴다', () => {
+    const store = openStore(':memory:')
+    mergedNullPr(store, '2026-01-01T01:00:00Z')
+    // 병합(00:00) 이후 수집된 main 이력 — tip이 곧 병합 커밋이다
+    store.insertEvent({
+      source: 'resync', dedupKey: 'commits:1', type: 'main_commits',
+      actor: null, repo: 'test/repo', occurredAt: '2026-01-01T01:00:00Z', receivedAt: '2026-01-01T01:00:00Z',
+      payload: JSON.stringify({ branch: 'main', shas: ['deadbeef', 'older001'] }),
+    })
+    observe(store, 'deadbeef', '2026-01-01T01:00:00Z')
+    expect(stagingOf(store, '2026-01-01T01:02:00Z')).toMatchObject({ status: 'pass', text: 'Staging 설치됨' })
+    store.close()
+  })
+
+  it('체크 이벤트의 head SHA를 병합 커밋으로 쓴다', () => {
+    const store = openStore(':memory:')
+    mergedNullPr(store, '2026-01-01T01:00:00Z')
+    store.insertEvent({
+      source: 'resync', dedupKey: 'check:40', type: 'check_run',
+      actor: null, repo: 'test/repo', occurredAt: '2026-01-01T00:30:00Z', receivedAt: '2026-01-01T00:30:00Z',
+      payload: JSON.stringify({ id: 4000, name: 'ci', status: 'completed', conclusion: 'success', pr_number: 40, pr_sha: 'abc123' }),
+    })
+    observe(store, 'abc123', '2026-01-01T01:00:00Z')
+    expect(stagingOf(store, '2026-01-01T01:02:00Z')).toMatchObject({ status: 'pass', text: 'Staging 설치됨' })
+    store.close()
+  })
+
+  it('폴백할 근거가 없으면 기존대로 병합 커밋 모름(unknown)이다', () => {
+    const store = openStore(':memory:')
+    mergedNullPr(store, '2026-01-01T01:00:00Z')
+    observe(store, 'deadbeef', '2026-01-01T01:00:00Z')
+    expect(stagingOf(store, '2026-01-01T01:02:00Z')).toMatchObject({ status: 'unknown', text: '병합 커밋 모름' })
+    store.close()
+  })
+
+  it('병합 전에 수집된 기본 브랜치 tip은 병합 커밋으로 쓰지 않는다', () => {
+    const store = openStore(':memory:')
+    mergedNullPr(store, '2026-01-01T01:00:00Z')
+    // 병합(00:00) 전에 수집된 이력 — tip은 병합 커밋이 아니다
+    store.insertEvent({
+      source: 'resync', dedupKey: 'commits:1', type: 'main_commits',
+      actor: null, repo: 'test/repo', occurredAt: '2025-12-31T23:00:00Z', receivedAt: '2025-12-31T23:00:00Z',
+      payload: JSON.stringify({ branch: 'main', shas: ['deadbeef', 'older001'] }),
+    })
+    observe(store, 'deadbeef', '2026-01-01T01:00:00Z')
+    expect(stagingOf(store, '2026-01-01T01:02:00Z')).toMatchObject({ status: 'unknown', text: '병합 커밋 모름' })
+    store.close()
+  })
+})
+
+describe('커밋 이력 합집합: 최신 100개 창을 벗어난 설치·병합 커밋도 판단한다', () => {
+  // 라이브 사례: staging 관측이 끊겨 설치 SHA가 최신 100개 창 밖으로
+  // 밀려나자, 병합 PR 218건이 전부 '커밋 이력 밖' 확인 불가가 됐다.
+  // 수집본들을 합치면 오래된 수집본에만 있는 커밋도 판단할 수 있다.
+  const mergedPr = (store: ReturnType<typeof openStore>, mergeSha: string | null) => store.insertEvent({
+    source: 'resync', dedupKey: 'pr:test/repo#40', type: 'pull_request',
+    actor: 'dev', repo: 'test/repo', occurredAt: '2026-01-01T01:00:00Z', receivedAt: '2026-01-01T01:00:00Z',
+    payload: JSON.stringify({
+      number: 40, title: 'Union PR', user: { login: 'dev' },
+      head: { ref: 'feat/union', sha: 'abc123' }, html_url: null,
+      state: 'closed', merged_at: '2026-01-01T00:00:00Z', merge_commit_sha: mergeSha, updated_at: '2026-01-01T01:00:00Z',
+    }),
+  })
+  const commits = (store: ReturnType<typeof openStore>, dedup: string, shas: string[], at: string) => store.insertEvent({
+    source: 'resync', dedupKey: dedup, type: 'main_commits',
+    actor: null, repo: 'test/repo', occurredAt: at, receivedAt: at,
+    payload: JSON.stringify({ branch: 'main', shas }),
+  })
+  const observe = (store: ReturnType<typeof openStore>, sha: string, at: string) => store.insertEvent({
+    source: 'resync', dedupKey: `obs:${sha}`, type: 'observation',
+    actor: null, repo: 'test/repo', occurredAt: at, receivedAt: at,
+    payload: JSON.stringify({ env: 'stg', sha, key_id: 'stg-key' }),
+  })
+  const stagingOf = (store: ReturnType<typeof openStore>, now: string) => {
+    const config = validateConfig(minConfig)
+    const result = evaluate({ facts: buildFacts(store.listEvents(), config), config, now })
+    return result.rows[0]!.cells.find((c) => c.stage === 'staging')!
+  }
+  // 오래된 수집본에만 있는 병합 커밋 + 최신 tip 설치(신선한 관측) → 통과
+  const setup = (store: ReturnType<typeof openStore>, mergeSha: string | null, installedSha: string) => {
+    mergedPr(store, mergeSha)
+    commits(store, 'commits:old', ['tipOld', 'merge001', 'older001'], '2026-01-01T01:00:00Z')
+    commits(store, 'commits:new', ['tipNew', 'newer001', 'newer002'], '2026-01-01T02:00:00Z')
+    observe(store, installedSha, '2026-01-01T02:00:00Z')
+  }
+
+  it('병합 커밋이 오래된 수집본에만 있어도 설치됨으로 판단한다', () => {
+    const store = openStore(':memory:')
+    setup(store, 'merge001', 'tipNew')
+    expect(stagingOf(store, '2026-01-01T02:02:00Z')).toMatchObject({ status: 'pass', text: 'Staging 설치됨' })
+    store.close()
+  })
+
+  it('설치 SHA가 오래된 수집본에만 있어도 설치됨으로 판단한다', () => {
+    const store = openStore(':memory:')
+    setup(store, 'merge001', 'tipOld')
+    expect(stagingOf(store, '2026-01-01T02:02:00Z')).toMatchObject({ status: 'pass', text: 'Staging 설치됨' })
+    store.close()
+  })
+
+  it('설치 SHA보다 병합 커밋이 더 새로우면 배포 대기로 판단한다 (순서 유지)', () => {
+    const store = openStore(':memory:')
+    setup(store, 'merge001', 'older001')
+    expect(stagingOf(store, '2026-01-01T02:02:00Z')).toMatchObject({ status: 'wait', text: 'Staging 배포 대기' })
+    store.close()
+  })
+
+  it('어떤 수집본에도 없는 병합 커밋은 여전히 커밋 이력 밖(확인 불가)이다', () => {
+    const store = openStore(':memory:')
+    setup(store, 'neverSeen', 'tipNew')
+    expect(stagingOf(store, '2026-01-01T02:02:00Z')).toMatchObject({ status: 'unknown', text: '커밋 이력 밖' })
+    store.close()
+  })
+})
+
+describe('C7: 미분류 CI 완료 결론 처리', () => {
+  it.each([
+    // 결론 → CI 셀 상태·문구. action_required/startup_failure는 실패,
+    // 그 밖의 미분류 완료 결론은 unknown + 결론 표시로 구분한다.
+    { conclusion: 'action_required', status: 'fail', text: 'CI 실패' },
+    { conclusion: 'startup_failure', status: 'fail', text: 'CI 실패' },
+    { conclusion: 'failure', status: 'fail', text: 'CI 실패' },
+    { conclusion: 'cancelled', status: 'fail', text: 'CI 실패' },
+    { conclusion: 'stale', status: 'unknown', text: 'CI 확인 불가 (stale)' },
+    { conclusion: null, status: 'unknown', text: 'CI 확인 불가 (결론 없음)' },
+    { conclusion: 'success', status: 'pass', text: 'CI 통과' },
+    { conclusion: 'skipped', status: 'pass', text: 'CI 통과' },
+  ])('결론 $conclusion → $status / $text', ({ conclusion, status, text }) => {
+    const store = openStore(':memory:')
+    const config = validateConfig(minConfig)
+    const now = new Date().toISOString()
+    const sha = 'abc123'
+    store.insertEvent({
+      source: 'resync', dedupKey: 'pr:test/repo#50', type: 'pull_request',
+      actor: 'dev', repo: 'test/repo', occurredAt: now, receivedAt: now,
+      payload: JSON.stringify({
+        number: 50, title: 'CI 결론 PR', user: { login: 'dev' },
+        head: { ref: 'feat/ci', sha }, html_url: null,
+        state: 'open', merged_at: null, updated_at: now,
+      }),
+    })
+    store.insertEvent({
+      source: 'resync', dedupKey: 'check:test/repo:5000', type: 'check_run',
+      actor: null, repo: 'test/repo', occurredAt: now, receivedAt: now,
+      payload: JSON.stringify({ id: 5000, name: 'ci', status: 'completed', conclusion, pr_number: 50, pr_sha: sha }),
+    })
+
+    const result = evaluate({ facts: buildFacts(store.listEvents(), config), config, now })
+    expect(result.rows[0]!.cells[1]).toMatchObject({ status, text })
     store.close()
   })
 })

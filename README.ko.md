@@ -52,7 +52,43 @@ npm run build && npm start      # http://127.0.0.1:4820
   - `monitor.config.json`: 운영용 설정. 환경변수 `PIXEL_CONFIG`로 이 파일을 가리킵니다. 저장소의 `config/monitor.config.json`은 데모용입니다.
   - `monitor.env`: 관측 에이전트 HMAC 비밀값(`PIXEL_AGENT_SECRET_<ENV>`), GitHub 웹훅 비밀값 `PIXEL_WEBHOOK_SECRET`, `PIXEL_CONFIG`
   - `github-token`: GitHub PAT. 비어 있으면 public API 60회/시간 보호를 위해 30분 주기로 수집하고, 채우면 `collection.resyncMinutes` 주기로 수집합니다.
-- pm2: `pm2 start ecosystem.config.cjs` (위 `monitor.env`와 `github-token`을 읽어 환경변수로 넘깁니다)
+- pm2: `pm2 start ecosystem.config.cjs` (위 `monitor.env`와 `github-token`을 읽어 환경변수로 넘깁니다). `pm2 start`만으로는 재부팅 뒤에 다시 뜨지 않으니, 부팅 시 자동 시작을 등록하고 프로세스 목록을 저장하세요.
+  ```bash
+  pm2 start ecosystem.config.cjs
+  pm2 startup        # 출력되는 명령을 그대로 실행하면 부팅 시 자동 시작이 등록됩니다
+  pm2 save           # 현재 프로세스 목록을 저장해 재부팅 뒤 되살립니다
+  pm2 list           # pixel-git-monitor가 떠 있는지 확인
+  ```
+- launchd (pm2 대신 쓸 때): 아래 예시를 `~/Library/LaunchAgents/cc.openmake.pixel-git-monitor.plist`로 저장하세요. `/Users/<사용자명>/openmake/pixel_git` 부분은 자신의 체크아웃 경로로 바꾸세요 (launchd는 `~`를 펼치지 않으므로 절대 경로로 적어야 합니다). 위 `monitor.env`와 `github-token`을 읽는 `scripts/monitor-run.sh`를 실행합니다.
+  ```xml
+  <?xml version="1.0" encoding="UTF-8"?>
+  <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+  <plist version="1.0">
+  <dict>
+    <key>Label</key>
+    <string>cc.openmake.pixel-git-monitor</string>
+    <key>ProgramArguments</key>
+    <array>
+      <string>/Users/<사용자명>/openmake/pixel_git/scripts/monitor-run.sh</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/Users/<사용자명>/Library/Logs/pixel-git-monitor.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/<사용자명>/Library/Logs/pixel-git-monitor.err</string>
+  </dict>
+  </plist>
+  ```
+  저장한 뒤에는 launchd에 등록하고 실제로 로드됐는지 확인하세요.
+  ```bash
+  launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/cc.openmake.pixel-git-monitor.plist
+  launchctl list | grep pixel-git-monitor   # 뜨면 로드된 상태, 아무것도 안 나오면 로드 안 됨
+  launchctl kickstart -k gui/$(id -u)/cc.openmake.pixel-git-monitor   # 재시작
+  ```
+  plist 파일이 있다고 해서 서비스가 뜨는 것은 아닙니다. `launchctl list`에 안 보이면 로드된 적이 없는 상태이니, 위 `launchctl bootstrap`으로 등록하고 `launchctl list`(또는 `launchctl print gui/$(id -u)/cc.openmake.pixel-git-monitor`)로 확인하세요. bootstrap이 "already bootstrapped"라고 하면 `launchctl bootout gui/$(id -u)/cc.openmake.pixel-git-monitor`으로 먼저 내린 뒤 다시 bootstrap하세요. 로그는 예시 plist의 경로대로 `~/Library/Logs/pixel-git-monitor.log` / `.err`에 남습니다.
 - PAT는 fine-grained token으로 대상 저장소만 지정하고 `Contents`, `Pull requests`, `Checks`, `Deployments`, `Metadata`를 Read로 주면 됩니다. 공개 저장소라면 "Public repositories (read-only)"만으로 충분합니다.
 - 관측 에이전트는 `npm run build:agent`로 만든 단일 파일 `dist/agent/observer.mjs`(Node 24+)를 각 서버에 설치하고 launchd로 상시 구동합니다.
   - 예: staging `~/deploy/staging/example-app`, production `~/deploy/production/example-app`
@@ -79,13 +115,13 @@ GitHub 웹훅 (서명 검증) ─┼─→ SQLite (append-only 이벤트) ─→
 |---|---|---|
 | 개발 | PR | 병합됨 (열린 PR은 '개발 중' — 전체 판정을 막지 않음) |
 | CI 검사 | check run | `github.checks`의 필수 체크가 모두 성공 |
-| Staging | 관측 에이전트 (없으면 GitHub 배포 기록) | 설치된 커밋이 PR 병합 커밋을 포함 |
+| Staging | 관측 에이전트 (없거나 관측이 끊기면 GitHub 배포 기록) | 설치된 커밋이 PR 병합 커밋을 포함 |
 | 검증 | 서명된 staging 관측 (수동 승인을 켜면 승인 기록) | **자동**(기본): PR을 포함한 staging 설치가 확인됨. **수동**(`approval.enabled`): 승인자가 PR을 포함하는 staging 커밋을 OK |
-| 운영 | 관측 에이전트 (없으면 GitHub 배포 기록) | 설치된 커밋이 PR 병합 커밋을 포함 |
+| 운영 | 관측 에이전트 (없거나 관측이 끊기면 GitHub 배포 기록) | 설치된 커밋이 PR 병합 커밋을 포함 |
 
-- "포함"은 기본 브랜치의 최근 100개 커밋 순서로 판단합니다. 그 범위 밖에 있는 병합 커밋은 확인할 수 없어서 통과가 아니라 확인 불가로 표시됩니다.
-- 관측이 `freshness.observationMinutes`보다 오래되면 해당 단계는 **확인 불가**(관측 끊김)가 됩니다.
-- GitHub 배포 기록은 다릅니다. 심장박동이 아니라 사건이라, 관측 에이전트가 없는 환경에서만 쓰고, 성공 배포는 새 배포가 나올 때까지 설치 근거로 남습니다.
+- "포함"은 수집된 기본 브랜치 커밋 이력으로 판단합니다. 수집 때마다 최근 100개씩 가져오고 수집본들을 합쳐서 보니, 이력은 최근 100개 창이 아니라 최대 90일치까지 이어집니다. 어떤 수집본에도 없는 병합 커밋은 확인할 수 없어서 통과가 아니라 확인 불가로 표시됩니다.
+- 관측이 `freshness.observationMinutes`보다 오래되면 GitHub 배포 기록이 있을 때는 그 기록을 설치 근거로 쓰고(source `github`), 배포 기록이 없을 때만 해당 단계가 **확인 불가**(관측 끊김)가 됩니다.
+- GitHub 배포 기록은 다릅니다. 심장박동이 아니라 사건이라, 관측 에이전트가 없는 환경에서 쓰거나 최신 관측이 신선도 한도를 넘겼을 때(stale) 폴백으로 쓰고, 성공 배포는 새 배포가 나올 때까지 설치 근거로 남습니다.
 - 기본 설정에서는 검증에 사람이 필요 없습니다. staging 관측이 끊기면 검증도 **확인 불가**가 되고, staging을 거치지 않고 운영에 나간 PR은 검증이 '해당 없음'으로 표시됩니다.
 - 수동 승인을 켠 경우, 승인 없이 운영에 나간 PR은 검증 단계가 **실패**(승인 없이 운영 배포)로 표시됩니다.
 
@@ -190,7 +226,7 @@ npm run build && npm start
 ## 테스트
 
 ```bash
-npm test          # 89개: 판정 엔진 · 자동 검증 · 서명 검증 · 웹훅 · 관측 에이전트 · 수동 승인 · 저장소 연결 · 번역
+npm test          # 148개: 판정 엔진 · 자동 검증 · 서명 검증 · 웹훅 · 관측 에이전트 · 수동 승인 · 저장소 연결 · 번역
 npm run typecheck
 ```
 

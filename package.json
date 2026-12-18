@@ -12,7 +12,7 @@
     "dev:server": "node scripts/check-node.mjs && tsx watch src/server/index.ts",
     "dev:web": "vite",
     "build": "vite build",
-    "start": "node scripts/check-node.mjs && tsx src/server/index.ts",
+    "start": "NODE_ENV=production node scripts/check-node.mjs && tsx src/server/index.ts",
     "demo": "node scripts/check-node.mjs && vite build && tsx scripts/demo.ts",
     "test": "node scripts/check-node.mjs && vitest run",
     "typecheck": "tsc --noEmit",

@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest'
+import { chmodSync, mkdtempSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { postSubmission, seqGenerator } from '../src/agent/client'
 import { createObserver } from '../src/agent/observer'
+import { openStore } from '../src/server/db'
 import { createRateLimiter } from '../src/server/rateLimit'
+import { loadGithubToken } from '../src/server/token'
 import { signGithub, signSubmission } from '../src/shared/sign'
 import type { MatrixResponse } from '../src/shared/types'
 import { REPO, SECRETS, sha, startServer, testConfig } from './helpers'
@@ -185,5 +190,85 @@ describe('속도 제한기', () => {
     expect(limiter.allow('a')).toBe(true)
     expect(limiter.allow('a')).toBe(false)
     expect(limiter.allow('b')).toBe(true)
+  })
+})
+
+describe('전역 에러 핸들러 (S1)', () => {
+  it('잘못된 JSON 로그인 본문에 스택·경로 없는 JSON 에러를 반환한다', async () => {
+    const s = await startServer(testConfig({ approval: { enabled: true, env: 'staging', approvers: [] } }))
+    close = s.close
+    const res = await fetch(`${s.base}/api/approval/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: `http://127.0.0.1:${s.port}` },
+      body: '{not json',
+    })
+    expect(res.status).toBe(400)
+    expect(res.headers.get('content-type')).toContain('application/json')
+    const text = await res.text()
+    const body = JSON.parse(text) as { error: unknown }
+    expect(typeof body.error).toBe('string')
+    expect(text).not.toContain('node_modules')
+    expect(text).not.toContain('SyntaxError')
+    expect(text).not.toMatch(/\/home\/|\/workspace\//)
+    expect(text).not.toMatch(/\n\s+at\s/)
+  })
+
+  it('64KB를 넘는 웹훅 본문도 JSON 413으로 답한다', async () => {
+    const s = await setup()
+    const res = await fetch(`${s.base}/ingest/github`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-github-event': 'ping', 'x-github-delivery': 'd-big', 'x-hub-signature-256': 'sha256=00' },
+      body: 'x'.repeat(70_000),
+    })
+    expect(res.status).toBe(413)
+    expect(res.headers.get('content-type')).toContain('application/json')
+    const text = await res.text()
+    expect(text).not.toContain('node_modules')
+    expect(text).not.toMatch(/\n\s+at\s/)
+  })
+})
+
+describe('DB 파일 권한 (S4)', () => {
+  it('openStore 후 DB·WAL·SHM은 0600, 데이터 디렉토리는 0700이다', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'px-store-'))
+    try {
+      chmodSync(dir, 0o755) // umask와 무관하게 넓은 권한에서 시작한다
+      const store = openStore(dir)
+      try {
+        const mode = (p: string) => statSync(p).mode & 0o777
+        expect(mode(dir)).toBe(0o700)
+        expect(mode(join(dir, 'pixel-monitor.sqlite'))).toBe(0o600)
+        expect(mode(join(dir, 'pixel-monitor.sqlite-wal'))).toBe(0o600)
+        expect(mode(join(dir, 'pixel-monitor.sqlite-shm'))).toBe(0o600)
+      } finally {
+        store.close()
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('GitHub 토큰 로딩 (S5)', () => {
+  const errWithCode = (code: string) => {
+    const e = new Error(code) as NodeJS.ErrnoException
+    e.code = code
+    return e
+  }
+
+  it('파일이 있으면 내용을 토큰으로 쓴다', () => {
+    expect(loadGithubToken('/some/token', () => '  ghp_abc\n')).toEqual({ kind: 'file', token: 'ghp_abc' })
+  })
+
+  it('파일이 없으면(ENOENT) 값을 직접 토큰으로 본다', () => {
+    expect(loadGithubToken('ghp_direct', () => { throw errWithCode('ENOENT') })).toEqual({ kind: 'literal', token: 'ghp_direct' })
+  })
+
+  it('EISDIR·EACCES는 기동 실패용 오류로 반환한다', () => {
+    for (const code of ['EISDIR', 'EACCES']) {
+      const r = loadGithubToken('/some/token', () => { throw errWithCode(code) })
+      expect(r.kind).toBe('error')
+      if (r.kind === 'error') expect(r.message).toContain('/some/token')
+    }
   })
 })

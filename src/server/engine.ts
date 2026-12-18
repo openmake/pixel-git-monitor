@@ -67,6 +67,12 @@ export function buildFacts(events: StoredEvent[], config: MonitorConfig): Facts 
   const observations = new Map<string, EnvFact>()
   const deployments = new Map<string, EnvFact>()
   const approvals: Facts['approvals'] = []
+  // C6 폴백용: 기본 브랜치 최신 커밋(수집 시각 포함), 체크 이벤트의 최신 head SHA
+  const mainTips = new Map<string, { sha: string; at: string }>()
+  const checkHeadSha = new Map<string, string>()
+  // main_commits 수집본들 (저장소별, 오래된 것부터). buildFacts 끝에서
+  // 합집합으로 커밋 순서(CommitOrder)를 만든다.
+  const commitSnapshots = new Map<string, string[][]>()
 
   // PR 이벤트 → 사실
   for (const e of events) {
@@ -110,6 +116,7 @@ export function buildFacts(events: StoredEvent[], config: MonitorConfig): Facts 
         const prNum = p.pr_number as number | undefined
         const prSha = p.pr_sha as string | undefined
         if (!prNum) break
+        if (prSha) checkHeadSha.set(`${e.repo}#${prNum}`, prSha)
         const pr = prs.get(`${e.repo}#${prNum}`)
         if (!pr) break
         if (prSha && prSha !== pr.headSha) break
@@ -117,9 +124,23 @@ export function buildFacts(events: StoredEvent[], config: MonitorConfig): Facts 
         break
       }
       case 'main_commits': {
-        // 가장 최근 수집본이 이전 것을 대체한다
+        // 수집본은 100개씩 끊긴 창이다. 가장 최근 본만 쓰면 그 창을 벗어난
+        // 설치 SHA·병합 커밋은 전부 판단 불가(null)가 된다. 커밋이 빠른 저장소
+        // (100개 ≈ 1~2일)에서는 관측이 하루만 끊겨도 전체 PR이 확인 불가가 된다.
+        // 그래서 수집본들을 합쳐 이력을 만든다: 최신 수집본부터 처음 본
+        // 순서대로 번호를 매기면, 최신본의 커밋은 0..99로 기존과 같은 번호를
+        // 얻고 오래된 수집본에만 있는 커밋이 뒤에 이어진다. main이
+        // append-only(스쿼시 병합)라는 전제다. 어떤 수집본에도 없는 SHA는
+        // 여전히 null(확인 불가)로 두어, 이력에 없는 커밋을 통과로 보는 일은 없다.
+        // 수집본은 90일 뒤 prune으로 지워지므로 이력은 최대 90일치까지만 이어진다.
         const shas = (p.shas as string[] | undefined) ?? []
-        commits.set(e.repo, new Map(shas.map((s, i) => [s.toLowerCase(), i])))
+        const list = commitSnapshots.get(e.repo) ?? []
+        list.push(shas.map((s) => s.toLowerCase()))
+        commitSnapshots.set(e.repo, list)
+        if (shas[0]) {
+          const prev = mainTips.get(e.repo)
+          if (!prev || prev.at <= e.occurredAt) mainTips.set(e.repo, { sha: shas[0], at: e.occurredAt })
+        }
         break
       }
       case 'observation': {
@@ -156,6 +177,33 @@ export function buildFacts(events: StoredEvent[], config: MonitorConfig): Facts 
   }
   approvals.sort((a, b) => a.at.localeCompare(b.at))
 
+  // 수집본 합집합으로 커밋 순서를 만든다. 최신 수집본부터 처음 본 순서대로
+  // 번호를 매긴다 (최신본의 커밋은 0..99로 기존과 동일).
+  for (const [repo, snaps] of commitSnapshots) {
+    const order = new Map<string, number>()
+    for (let s = snaps.length - 1; s >= 0; s--) {
+      for (const sha of snaps[s]!) {
+        if (!order.has(sha)) order.set(sha, order.size)
+      }
+    }
+    commits.set(repo, order)
+  }
+
+  // C6: merge_commit_sha가 null인 병합 PR의 폴백. 병합 이후에 수집된
+  // 기본 브랜치 tip(대개 병합 커밋 그 자체)을 먼저 쓰고, 없으면 체크
+  // 이벤트의 head SHA를 쓴다(fast-forward 병합이면 head SHA가 곧 병합
+  // 커밋이다). 둘 다 없으면 null 그대로 두고 envCell이 unknown으로 둔다.
+  // API 버전 핀을 올리면 merge_commit_sha가 사라지므로, 핀을 올리기 전에
+  // 이 폴백이 있어야 한다. tip은 병합 이후 수집본일 때만 쓴다 — 병합
+  // 전 tip을 병합 커밋으로 오인하면 잘못된 통과가 나올 수 있다.
+  for (const pr of prs.values()) {
+    if (!pr.mergedAt || pr.mergeSha) continue
+    const tip = mainTips.get(pr.repo)
+    if (tip?.sha && tip.at >= pr.mergedAt) { pr.mergeSha = tip.sha; continue }
+    const headSha = checkHeadSha.get(`${pr.repo}#${pr.number}`)
+    if (headSha) pr.mergeSha = headSha
+  }
+
   return { prs, commits, observations, deployments, approvals }
 }
 
@@ -172,17 +220,23 @@ export function includesCommit(commits: CommitOrder, repo: string, installed: st
   const ia = order.get(a)
   if (ia === undefined) return null
   const ib = order.get(b)
-  // 대상이 이력에 없으면 판단 불가(null)다. 최근 100개보다 오래된
-  // 병합 커밋인지, 이력에 애초에 없는 커밋(다른 브랜치·포크·잘못된 SHA)인지
-  // 수집된 이력만으로는 구분할 수 없기 때문이다. 모른다고 통과로
-  // 보는 대신 확인 불가로 두는 것이 안전하다.
+  // 대상이 이력에 없으면 판단 불가(null)다. 수집본 합집합(최대 90일치)에도
+  // 없는 오래된 병합 커밋인지, 이력에 애초에 없는 커밋(다른 브랜치·포크·
+  // 잘못된 SHA)인지 수집된 이력만으로는 구분할 수 없기 때문이다. 모른다고
+  // 통과로 보는 대신 확인 불가로 두는 것이 안전하다.
   if (ib === undefined) return null
   return ia <= ib
 }
 
-function evaluateCI(pr: PRFact, config: MonitorConfig): CellStatus {
+/**
+ * 미분류 완료 결론: action_required/startup_failure는 실패로 본다.
+ * 그 밖의 완료 결론(stale, 결론 null 등)은 fail도 wait도 아닌 별도
+ * unknown 상태 + 결론 표시로 구분한다. 어느 결론을 어떻게 처리했는지는
+ * 테스트에 명시한다.
+ */
+function evaluateCI(pr: PRFact, config: MonitorConfig): { status: CellStatus; detail?: string } {
   const requiredChecks = config.github.checks
-  if (!pr.checks.length) return 'wait'
+  if (!pr.checks.length) return { status: 'wait' }
 
   const latest = new Map<string, { status: string; conclusion: string | null }>()
   // 체크에 기록된 HEAD가 현재 HEAD와 다르면 무시한다 (예전 HEAD의 결과로 오판 방지)
@@ -194,25 +248,28 @@ function evaluateCI(pr: PRFact, config: MonitorConfig): CellStatus {
   let allPass = true
   let anyFail = false
   let anyRunning = false
+  let unknownConclusion: string | null = null
 
   for (const name of requiredChecks) {
     const c = latest.get(name)
     if (!c) { allPass = false; continue }
     if (c.status !== 'completed') { anyRunning = true; allPass = false; continue }
     if (c.conclusion === 'success' || c.conclusion === 'skipped' || c.conclusion === 'neutral') continue
-    if (c.conclusion === 'failure' || c.conclusion === 'cancelled' || c.conclusion === 'timed_out') { anyFail = true; allPass = false }
-    else allPass = false
+    if (c.conclusion === 'failure' || c.conclusion === 'cancelled' || c.conclusion === 'timed_out'
+      || c.conclusion === 'action_required' || c.conclusion === 'startup_failure') { anyFail = true; allPass = false }
+    else { allPass = false; unknownConclusion ??= c.conclusion ?? '결론 없음' }
   }
 
-  if (anyFail) return 'fail'
-  if (anyRunning) return 'run'
-  if (allPass) return 'pass'
-  return 'wait'
+  if (anyFail) return { status: 'fail' }
+  if (anyRunning) return { status: 'run' }
+  if (allPass) return { status: 'pass' }
+  if (unknownConclusion) return { status: 'unknown', detail: unknownConclusion }
+  return { status: 'wait' }
 }
 
 export interface ResolvedEnv extends EnvStatus {}
 
-/** 환경의 현재 설치 SHA: 신선한 관측 > GitHub 배포 기록. 관측이 끊겼으면 fresh=false */
+/** 환경의 현재 설치 SHA: 신선한 관측 > (관측이 끊겼으면) GitHub 배포 기록 > 끊긴 관측. 관측이 끊겼으면 fresh=false */
 export function resolveEnvironments(facts: Facts, config: MonitorConfig, now: string): ResolvedEnv[] {
   const limitMs = config.freshness.observationMinutes * 60_000
   const out: ResolvedEnv[] = []
@@ -220,13 +277,16 @@ export function resolveEnvironments(facts: Facts, config: MonitorConfig, now: st
     for (const env of config.environments) {
       const obs = facts.observations.get(envKey(env.key, repo))
       const dep = facts.deployments.get(envKey(env.key, repo))
-      const agentConfigured = config.agents.some((a) => a.env === env.key)
-      const pick = obs ?? (agentConfigured ? undefined : dep)
+      const obsFresh = !!obs && Date.parse(now) - Date.parse(obs.at) <= limitMs
+      // 신선한 관측이 있으면 관측 우선. 관측이 신선도 한도를 넘겼으면
+      // (stale) GitHub 배포 기록으로 폴백한다 — 에이전트가 죽어도 배포
+      // 근거가 있으면 설치 상태를 알 수 있다. 관측이 없고 배포만 있어도
+      // 배포를 쓴다. 둘 다 없으면 근거 없음이다.
       // GitHub 배포 기록은 에이전트 관측과 달리 심장박동이 아니라 사건이다.
-      // 에이전트가 없는 환경의 폴백으로만 쓰이므로, 성공 배포는 그 뒤에
-      // 새 배포가 있기 전까지 설치된 상태로 본다. 그래서 신선도 제한은
-      // 에이전트 관측에만 적용하고, GitHub 기록에는 적용하지 않는다.
-      // (의도된 폴백이다. 에이전트가 있으면 배포 기록은 쓰지 않는다.)
+      // 성공 배포는 그 뒤에 새 배포가 있기 전까지 설치된 상태로 본다.
+      // 그래서 신선도 제한은 에이전트 관측에만 적용하고, GitHub 기록에는
+      // 적용하지 않는다. env 객체는 source/fresh를 그대로 노출한다.
+      const pick = obsFresh ? obs : (dep ?? obs)
       const fresh = !!pick && (pick.source === 'github' || Date.parse(now) - Date.parse(pick.at) <= limitMs)
       out.push({
         env: env.key,
@@ -310,8 +370,12 @@ export function evaluate(opts: { facts: Facts; config: MonitorConfig; now: strin
       : { stage: 'dev', status: 'pass', text: '병합됨', sha: pr.mergeSha }
     const ci: Cell = {
       stage: 'ci',
-      status: ciStatus,
-      text: ciStatus === 'pass' ? 'CI 통과' : ciStatus === 'fail' ? 'CI 실패' : ciStatus === 'run' ? 'CI 실행 중' : 'CI 대기',
+      status: ciStatus.status,
+      text: ciStatus.status === 'pass' ? 'CI 통과'
+        : ciStatus.status === 'fail' ? 'CI 실패'
+        : ciStatus.status === 'run' ? 'CI 실행 중'
+        : ciStatus.status === 'unknown' ? (ciStatus.detail ? `CI 확인 불가 (${ciStatus.detail})` : 'CI 확인 불가')
+        : 'CI 대기',
       sha: pr.headSha,
     }
 
@@ -319,7 +383,7 @@ export function evaluate(opts: { facts: Facts; config: MonitorConfig; now: strin
     let verify: Cell
     let production: Cell
     if (open) {
-      staging = ciStatus === 'pass' ? { stage: 'staging', status: 'wait', text: '병합 대기', sha: null } : NA('staging', '미병합')
+      staging = ciStatus.status === 'pass' ? { stage: 'staging', status: 'wait', text: '병합 대기', sha: null } : NA('staging', '미병합')
       verify = NA('verify', '미병합')
       production = NA('production', '미병합')
     } else {
@@ -360,6 +424,7 @@ export function evaluate(opts: { facts: Facts; config: MonitorConfig; now: strin
       author: pr.author,
       branch: pr.branch,
       url: pr.url,
+      open,
       overall,
       overallText: config.glossary.overall[overall] ?? overall,
       cells,

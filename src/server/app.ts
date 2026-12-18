@@ -49,7 +49,9 @@ export function createApp(opts: AppOptions): express.Express {
       cachedEvents = [...cachedEvents, ...fresh].sort((a, b) => a.occurredAt < b.occurredAt ? -1 : a.occurredAt > b.occurredAt ? 1 : a.id - b.id)
     }
     const cutoff = new Date(now().getTime() - EVENT_RETENTION_DAYS * 24 * 3600_000).toISOString()
-    if (cachedEvents.some((e) => e.occurredAt < cutoff)) cachedEvents = cachedEvents.filter((e) => e.occurredAt >= cutoff)
+    // 보관 기한을 넘긴 것은 메모리에서도 버린다. 단, 승인·배포 이벤트는
+    // DB prune과 마찬가지로 남긴다 (결정 기록·설치 근거라 90일이 지나도 유효하다).
+    if (cachedEvents.some((e) => e.occurredAt < cutoff)) cachedEvents = cachedEvents.filter((e) => e.occurredAt >= cutoff || e.type === 'approval' || e.type === 'deployment')
     return cachedEvents
   }
 
@@ -122,7 +124,7 @@ export function createApp(opts: AppOptions): express.Express {
       environments: out.environments,
       collection: config.repos.map((repo) => {
         const r = runs.filter((x) => x.repo === repo).at(-1)
-        return { repo, lastRunAt: r?.at ?? null, ok: r ? r.ok : null, error: r?.error ?? null }
+        return { repo, lastRunAt: r?.at ?? null, ok: r ? r.ok : null, error: r?.error ?? null, partial: r?.partial ?? null }
       }),
       factory: out.factory,
       security: security.status(),
@@ -152,6 +154,25 @@ export function createApp(opts: AppOptions): express.Express {
   // 정적 파일 (빌드된 웹)
   const webDir = opts.webDir ?? join(projectRoot, 'dist', 'web')
   if (existsSync(webDir)) app.use(express.static(webDir, { index: 'index.html' }))
+
+  // 전역 에러 핸들러 — Express 기본 핸들러는 개발 모드에서 스택 트레이스·
+  // 절대경로를 응답에 그대로 실으므로, 응답은 JSON {error}만 주고 스택은
+  // 서버 로그로만 남긴다. body-parser 오류(400 잘못된 JSON, 413 본문 초과)도
+  // 여기로 온다. 반드시 마지막에 둔다.
+  app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    console.error('[pixel-monitor] 요청 처리 오류:', err)
+    const rawStatus = (err as { status?: unknown; statusCode?: unknown } | null)?.statusCode
+      ?? (err as { status?: unknown } | null)?.status
+    const status = typeof rawStatus === 'number' && Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus < 600
+      ? rawStatus
+      : 500
+    const message = status === 413
+      ? '요청 본문이 너무 큽니다'
+      : status === 400
+        ? '요청 본문이 올바르지 않습니다'
+        : '요청을 처리하지 못했습니다'
+    res.status(status).json({ error: message })
+  })
 
   return app
 }

@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest'
-import { testConfig, REPO } from './helpers'
+import { startServer, testConfig, REPO } from './helpers'
 import { openStore, type Store } from '../src/server/db'
 import { buildFacts, evaluate } from '../src/server/engine'
-import { resyncRepo, type GithubReader } from '../src/server/resync'
+import { FAILED_CHECK_RECHECK_EVERY, RATE_LIMIT_BACKOFF_MS, resyncRepo, type GithubReader } from '../src/server/resync'
 
 const AT = '2026-01-01T00:00:00Z'
 const hex = (n: number) => n.toString(16).padStart(40, '0')
@@ -259,6 +259,131 @@ describe('resync check budget fairness and commit history', () => {
     store.close()
   })
 
+  it('열린 PR이 25개면 두 회차에 걸쳐 21~25번째 PR도 조회된다 (라운드로빈)', async () => {
+    const config = testConfig({ collection: { resyncMinutes: 2, pullsPerRepo: 30 } })
+    const store = openStore(':memory:')
+    const pulls = Array.from({ length: 25 }, (_, i) => pr(500 + i, hex(500 + i), 'open'))
+    const { reader, checkCalls } = fakeReader(pulls)
+
+    await run(store, config, reader)
+    expect(checkCalls).toHaveLength(20)
+    await run(store, config, reader)
+    // 1회차에 앞 20개만 봤다면 2회차에는 뒤 5개가 반드시 포함돼야 한다
+    expect(new Set(checkCalls).size).toBe(25)
+    for (let i = 20; i < 25; i++) expect(checkCalls).toContain(hex(500 + i))
+    store.close()
+  })
+
+  it('실패한 필수 체크가 있는 병합 PR은 매 4번째 주기에 다시 조회해 재실행 성공을 가져온다', async () => {
+    const config = testConfig({ collection: { resyncMinutes: 2, pullsPerRepo: 30 } })
+    const store = openStore(':memory:')
+    const merged = pr(6, hex(6), 'closed')
+    seedPR(store, merged)
+    seedCheck(store, merged.number, merged.head.sha, { ...checkRun(999), conclusion: 'failure' })
+    const { reader, checkCalls } = fakeReader([merged])
+
+    for (let i = 1; i < FAILED_CHECK_RECHECK_EVERY; i++) {
+      await run(store, config, reader)
+      expect(checkCalls).toEqual([])
+    }
+    await run(store, config, reader)
+    expect(checkCalls).toEqual([merged.head.sha])
+
+    const facts = buildFacts(store.listEvents(), config)
+    const row = evaluate({ facts, config, now: AT }).rows.find((r) => r.number === merged.number)!
+    expect(row.cells.find((c) => c.stage === 'ci')).toMatchObject({ status: 'pass', text: 'CI 통과' })
+    store.close()
+  })
+
+  it('90일이 지나도 승인·배포 이벤트는 정리되지 않지만 오래된 PR은 정리된다', async () => {
+    const config = testConfig({ collection: { resyncMinutes: 2, pullsPerRepo: 30 } })
+    const store = openStore(':memory:')
+    const oldAt = '2025-08-01T00:00:00Z'
+    store.insertEvent({
+      source: 'resync', dedupKey: 'approval:old', type: 'approval', actor: 'alice', repo: REPO,
+      occurredAt: oldAt, receivedAt: oldAt,
+      payload: JSON.stringify({ env: 'staging', sha: hex(7), decision: 'ok', comment: null }),
+    })
+    store.insertEvent({
+      source: 'resync', dedupKey: 'deploy:old', type: 'deployment', actor: null, repo: REPO,
+      occurredAt: oldAt, receivedAt: oldAt,
+      payload: JSON.stringify({ id: 1, sha: hex(7), environment: 'staging' }),
+    })
+    const oldPr = pr(1, hex(1), 'closed', '2025-09-01T00:00:00Z')
+    seedPR(store, oldPr)
+    const current = pr(2, hex(2), 'closed')
+    const { reader } = fakeReader([current])
+
+    await run(store, config, reader)
+    const types = store.listEvents().map((e) => e.type)
+    // 승인은 결정 기록, 성공 배포는 새 배포가 있기 전까지 설치 근거라 남는다
+    expect(types).toContain('approval')
+    expect(types).toContain('deployment')
+    expect(store.listEvents().filter((e) => e.type === 'pull_request').map((e) => (e.payload as { number: number }).number)).not.toContain(1)
+    store.close()
+  })
+
+  it('GitHub이 403을 반환하면 백오프하고 다음 주기에 재개한다', async () => {
+    const config = testConfig({ collection: { resyncMinutes: 2, pullsPerRepo: 30 } })
+    const store = openStore(':memory:')
+    let blocked = true
+    let fetchCalls = 0
+    const reader: GithubReader = {
+      async fetchJson(url) {
+        fetchCalls++
+        const u = new URL(url)
+        if (blocked && u.pathname.endsWith('/pulls')) return { ok: false, status: 403, data: {} }
+        if (u.pathname.endsWith('/pulls')) return { ok: true, status: 200, data: [] }
+        if (u.pathname.endsWith('/deployments')) return { ok: true, status: 200, data: [] }
+        if (u.pathname === `/repos/${REPO}`) return { ok: true, status: 200, data: { default_branch: 'main' } }
+        if (u.pathname.endsWith('/commits')) return { ok: true, status: 200, data: [] }
+        return { ok: false, status: 404, data: { message: 'not found' } }
+      },
+    }
+    let nowMs = Date.parse(AT)
+    const runAt = () => resyncRepo({ store, config, reader, now: () => new Date(nowMs) }, REPO)
+
+    const first = await runAt()
+    expect(first.ok).toBe(false)
+    expect(first.rateLimited).toBe(true)
+    const callsAfterFirst = fetchCalls
+    expect(store.listCollectionRuns()).toHaveLength(1)
+    expect(store.listCollectionRuns()[0]!.ok).toBe(false)
+
+    // 백오프 중에는 GitHub을 호출하지 않고 다음 주기로 미룬다
+    const second = await runAt()
+    expect(second.rateLimited).toBe(true)
+    expect(fetchCalls).toBe(callsAfterFirst)
+
+    // 백오프가 지나면 재개한다
+    blocked = false
+    nowMs += RATE_LIMIT_BACKOFF_MS + 1000
+    expect(await runAt()).toEqual({ ok: true })
+    expect(fetchCalls).toBeGreaterThan(callsAfterFirst)
+    store.close()
+  })
+
+  it('배포·커밋 수집이 실패하면 부분 실패를 결과와 수집 기록에 담아 반환한다', async () => {
+    const config = testConfig({ collection: { resyncMinutes: 2, pullsPerRepo: 30 } })
+    const store = openStore(':memory:')
+    const reader: GithubReader = {
+      async fetchJson(url) {
+        const u = new URL(url)
+        if (u.pathname.endsWith('/pulls')) return { ok: true, status: 200, data: [pr(1, hex(1), 'open')] }
+        if (u.pathname.endsWith('/check-runs')) return { ok: true, status: 200, data: { check_runs: [checkRun(1)] } }
+        if (u.pathname.endsWith('/deployments')) return { ok: false, status: 500, data: {} }
+        if (u.pathname === `/repos/${REPO}`) return { ok: true, status: 200, data: { default_branch: 'main' } }
+        if (u.pathname.endsWith('/commits')) return { ok: false, status: 500, data: {} }
+        return { ok: false, status: 404, data: { message: 'not found' } }
+      },
+    }
+
+    const result = await run(store, config, reader)
+    expect(result).toEqual({ ok: true, partial: ['deployments', 'commits'] })
+    expect(store.listCollectionRuns().at(-1)).toMatchObject({ ok: true, partial: ['deployments', 'commits'] })
+    store.close()
+  })
+
   it('릴리스는 판정에 쓰지 않으므로 수집하지 않는다', async () => {
     const config = testConfig({ collection: { resyncMinutes: 2, pullsPerRepo: 30 } })
     const store = openStore(':memory:')
@@ -309,5 +434,50 @@ describe('resync check budget fairness and commit history', () => {
     expect(prs.map((e) => (e.payload as { number: number }).number)).not.toContain(1)
     expect(prs.map((e) => (e.payload as { number: number }).number)).toContain(2)
     store.close()
+  })
+})
+
+describe('resync 결과의 API 노출', () => {
+  it('부분 실패가 /api/matrix의 collection 항목에도 노출된다', async () => {
+    const config = testConfig({ collection: { resyncMinutes: 2, pullsPerRepo: 30 } })
+    const store = openStore(':memory:')
+    const reader: GithubReader = {
+      async fetchJson(url) {
+        const u = new URL(url)
+        if (u.pathname.endsWith('/pulls')) return { ok: true, status: 200, data: [pr(1, hex(1), 'open')] }
+        if (u.pathname.endsWith('/check-runs')) return { ok: true, status: 200, data: { check_runs: [checkRun(1)] } }
+        if (u.pathname.endsWith('/deployments')) return { ok: false, status: 500, data: {} }
+        if (u.pathname === `/repos/${REPO}`) return { ok: true, status: 200, data: { default_branch: 'main' } }
+        if (u.pathname.endsWith('/commits')) return { ok: false, status: 500, data: {} }
+        return { ok: false, status: 404, data: { message: 'not found' } }
+      },
+    }
+    await resyncRepo({ store, config, reader, now: () => new Date(AT) }, REPO)
+    const srv = await startServer(config, { store })
+    try {
+      const body = await (await fetch(`${srv.base}/api/matrix`)).json() as { collection: { repo: string; partial: string[] | null }[] }
+      expect(body.collection.find((c) => c.repo === REPO)?.partial).toEqual(['deployments', 'commits'])
+    } finally {
+      await srv.close()
+      store.close()
+    }
+  })
+
+  it('90일이 지난 승인 기록도 /api/matrix에 남는다 (메모리 캐시 유지)', async () => {
+    const config = testConfig({ approval: { enabled: true, env: 'staging', approvers: [] } })
+    const store = openStore(':memory:')
+    store.insertEvent({
+      source: 'resync', dedupKey: 'appr:old', type: 'approval', actor: 'alice', repo: REPO,
+      occurredAt: '2025-08-01T00:00:00Z', receivedAt: '2025-08-01T00:00:00Z',
+      payload: JSON.stringify({ env: 'staging', sha: hex(7), decision: 'ok', comment: null }),
+    })
+    const srv = await startServer(config, { store, now: () => new Date('2026-01-01T00:00:00Z') })
+    try {
+      const body = await (await fetch(`${srv.base}/api/matrix`)).json() as { approval: { recent: { actor: string }[] } }
+      expect(body.approval.recent.map((a) => a.actor)).toContain('alice')
+    } finally {
+      await srv.close()
+      store.close()
+    }
   })
 })

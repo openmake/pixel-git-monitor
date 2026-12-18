@@ -1,11 +1,12 @@
-import { chmodSync, readFileSync, statSync } from 'node:fs'
+import { chmodSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createApp } from './app'
 import { defaultDataDir, loadConfig } from './config'
 import { openStore } from './db'
 import { initRepos } from './repos'
-import { createPublicReader, createTokenReader, resyncRepo, type GithubReader } from './resync'
+import { createPublicReader, createTokenReader, estimateHourlyCalls, resyncRepo, type GithubReader } from './resync'
+import { loadGithubToken } from './token'
 
 const config = loadConfig()
 const store = openStore(defaultDataDir())
@@ -49,16 +50,18 @@ enforceSecretFileMode(join(configDir, 'monitor.env'), 'monitor.env')
 const tokenPath = process.env[config.github.tokenEnv]
 let reader: GithubReader
 if (tokenPath) {
-  try {
-    const token = readFileSync(tokenPath, 'utf8').trim()
-    enforceSecretFileMode(tokenPath, 'GitHub 토큰 파일')
-    reader = createTokenReader({ token, baseUrl: config.github.apiBaseUrl })
-    console.log('[resync] 토큰 파일로 재동기화합니다.')
-  } catch {
-    // 토큰 파일이 아니라 직접 토큰값일 수 있다
-    reader = createTokenReader({ token: tokenPath, baseUrl: config.github.apiBaseUrl })
-    console.log('[resync] 토큰 값으로 재동기화합니다.')
+  const loaded = loadGithubToken(tokenPath)
+  if (loaded.kind === 'error') {
+    // EACCES·EISDIR 등은 "직접 토큰값"이 아니다. 경로 문자열을 토큰으로
+    // 쓰면 로컬 경로가 외부 API로 나가므로 기동을 멈춘다.
+    console.error(`[pixel-monitor] ${loaded.message}`)
+    process.exit(1)
   }
+  // chmod 실패가 토큰 대체 경로로 빠지지 않게, 권한 강제는 읽기 성공 뒤
+  // 별도로 한다 (enforceSecretFileMode는 실패해도 던지지 않고 경고만 한다).
+  if (loaded.kind === 'file') enforceSecretFileMode(tokenPath, 'GitHub 토큰 파일')
+  reader = createTokenReader({ token: loaded.token, baseUrl: config.github.apiBaseUrl })
+  console.log(loaded.kind === 'file' ? '[resync] 토큰 파일로 재동기화합니다.' : '[resync] 토큰 값으로 재동기화합니다.')
 } else {
   reader = createPublicReader(config.github.apiBaseUrl)
   // public API는 시간당 60회다. 재동기화 1회는 저장소 1개당 최대 30여 회를 쓴다
@@ -75,7 +78,8 @@ if (tokenPath) {
 
 const syncOne = async (repo: string) => {
   const r = await resyncRepo({ store, config, reader, now: () => new Date() }, repo)
-  if (r.ok) console.log(`[resync] ${repo} 수집 완료`)
+  if (r.ok) console.log(`[resync] ${repo} 수집 완료${r.partial?.length ? ` (부분 실패: ${r.partial.join(', ')})` : ''}`)
+  else if (r.rateLimited) console.warn(`[resync] ${repo} 속도 제한 백오프 중: ${r.error}`)
   else console.warn(`[resync] ${repo} 실패: ${r.error}`)
 }
 
@@ -105,7 +109,17 @@ const webApp = createApp({
     pushTimer = setTimeout(() => { pushTimer = null; void run() }, 10_000)
   },
 })
-webApp.listen(port, host, () => console.log(`[pixel-monitor] http://${host}:${port}`))
+const server = webApp.listen(port, host, () => console.log(`[pixel-monitor] http://${host}:${port}`))
+server.on('error', (err: Error) => {
+  // 포트가 이미 사용 중이면(예: 예전 모니터 프로세스가 그대로 돌고 있음)
+  // Node 스택만 뱉고 죽는 대신 원인을 알아볼 수 있게 남기고 종료한다.
+  // launchd KeepAlive가 재시작을 반복해도 포트가 비지 않으면 같은 메시지가 남는다.
+  if ((err as NodeJS.ErrnoException).code === 'EADDRINUSE') {
+    console.error(`[pixel-monitor] 포트 ${port}가 이미 사용 중입니다. 이미 실행 중인 모니터가 있는지 확인하세요 (lsof -i :${port}). 이 프로세스는 종료합니다.`)
+    process.exit(1)
+  }
+  throw err
+})
 
 for (const a of config.agents) {
   if (!process.env[a.secretEnv]) console.warn(`[ingest] 관측 키 ${a.keyId}: ${a.secretEnv} 환경변수가 없어 이 키의 제출은 거부됩니다.`)
@@ -113,4 +127,11 @@ for (const a of config.agents) {
 if (config.approval.enabled && !config.approval.approvers.length) console.warn('[approval] 승인자가 없습니다. npm run approver -- <이름> 으로 추가하세요.')
 
 void run()
+// 저장소 수×주기 기반 시간당 호출량 추정 — 토큰 한도(5,000회/시간)를
+// 넘길 것 같으면 경고를 남긴다. 403을 받으면 resync가 백오프해 다음
+// 주기로 미루므로 수집이 멈추지는 않지만, 주기를 늘리는 것이 근본 대책이다.
+const estimatedHourly = estimateHourlyCalls(config.repos.length, config.collection.resyncMinutes)
+if (estimatedHourly > 5000) {
+  console.warn(`[resync] 시간당 예상 GitHub API 호출 ${estimatedHourly}회로 토큰 한도(5,000회/시간)를 넘길 수 있습니다. 저장소를 줄이거나 collection.resyncMinutes를 늘리세요.`)
+}
 setInterval(() => void run(), config.collection.resyncMinutes * 60_000)

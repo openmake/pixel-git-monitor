@@ -1,7 +1,7 @@
 // 픽셀 공장 장면 (3/4 탑다운): 서버 판정(MatrixResponse)을 받아 작업자·상자·드론이 움직이는 모습으로 그린다.
 // 상태는 서버가 계산하고, 이 파일은 '어떻게 보일지'만 정한다. 캔버스는 원본 해상도(W×H)로 그리고 CSS로 확대한다.
 // 캔버스 글자는 화면 언어로 (main.ts가 장면을 만들기 전에 언어를 정한다)
-import { lcdText, t as tr } from '../shared/i18n'
+import { lcdText, stageName, t as tr } from '../shared/i18n'
 import type { CellStatus, MatrixResponse, MatrixRow, StageKey } from '../shared/types'
 import { STAGE_KEYS } from '../shared/types'
 import { character, type Dir, type Look, type Pose } from './pixel/characters'
@@ -95,13 +95,32 @@ interface Worker extends Walker {
   timer: number
   idle: number
   bubble: Bubble | null
+  /** 뒤쪽 한 바퀴 산책 중 */
+  strolling: boolean
+  /** 산책에서 돌아와 콧노래를 부르는 남은 프레임 */
+  hum: number
+  /** 졸 때 Zzz 말풍선이 보이는 남은 프레임 / 다음에 보일 때까지 남은 프레임 */
+  chat: number
+  chatWait: number
 }
 
 interface Guard extends Walker {
   pose: Pose
   alert: number
   bubble: Bubble | null
+  /** "이상 무!" 말풍선이 보이는 남은 프레임 / 다음에 보일 때까지 남은 프레임 */
+  chat: number
+  chatWait: number
 }
+
+/** 사람에게 마우스를 올렸을 때의 설명 */
+export interface PersonInfo { title: string; role: string; status: string }
+
+// 말풍선은 계속 띄우지 않고 잠깐 보였다 숨는다 (프레임 = 약 1/60초)
+const ZZZ_STEP = 40 // z → zZ → zZz 한 단계
+const ZZZ_SHOW = ZZZ_STEP * 3
+const GUARD_SHOW = 150
+const between = (min: number, max: number) => min + Math.floor(Math.random() * (max - min))
 
 interface Drone {
   env: string
@@ -111,7 +130,10 @@ interface Drone {
   y: number
   flying: 'out' | 'back' | null
   carrying: boolean
+  /** 에이전트 관측이 끊김 (어둡게 + "관측 끊김") */
   stale: boolean
+  /** 에이전트 없이 GitHub 배포 기록만으로 설치를 확인 중 (정상 표시 + "GitHub 기록" 라벨) */
+  github: boolean
 }
 
 interface Envelope { x: number; y: number; tx: number; ty: number }
@@ -123,6 +145,8 @@ export interface Scene {
   update(data: MatrixResponse): void
   frame(): void
   hit(lx: number, ly: number): MatrixRow | null
+  /** 사람(직원·경비원)을 가리키면 그 사람의 설명 */
+  hitPerson(lx: number, ly: number): PersonInfo | null
 }
 
 /** 스테이션 가운데의 x (원본 해상도 기준) — 모바일에서 해당 스테이션으로 스크롤할 때 쓴다 */
@@ -154,10 +178,10 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
     const seat = seatOf(i)
     return {
       stage, look: LOOKS[stage], x: seat.x, y: seat.y, dir: 'up', flip: false, pose: 'sit', anim: i * 13,
-      path: [], speed: 0.55, at: 'seat', next: 'seat', timer: 40 + i * 30, idle: 0, bubble: null,
+      path: [], speed: 0.55, at: 'seat', next: 'seat', timer: 40 + i * 30, idle: 0, bubble: null, strolling: false, hum: 0, chat: 0, chatWait: between(30, 240),
     }
   })
-  const guard: Guard = { ...GUARD_HOME, dir: 'down', flip: false, pose: 'stand', anim: 0, path: [], alert: 0, bubble: null }
+  const guard: Guard = { ...GUARD_HOME, dir: 'down', flip: false, pose: 'stand', anim: 0, path: [], alert: 0, bubble: null, chat: 0, chatWait: between(120, 600) }
   const drones: Drone[] = []
   const forged: Envelope[] = []
   const particles: Particle[] = []
@@ -220,10 +244,14 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
         // 같은 단계의 다른 저장소 드론과 겹치지 않게 집을 옆으로 띄운다
         const siblings = drones.filter((x) => x.env === env.env).length
         const home = { x: colX(i) + 12 + siblings * 10, y: MACHINE_Y - 4 }
-        d = { env: env.env, repo: env.repo, home, x: home.x, y: home.y, flying: null, carrying: false, stale: false }
+        d = { env: env.env, repo: env.repo, home, x: home.x, y: home.y, flying: null, carrying: false, stale: false, github: false }
         drones.push(d)
       }
-      d.stale = !env.fresh || env.source !== 'agent'
+      // stale은 관측 신선도로만 정한다. 에이전트가 없고 GitHub 배포 기록으로만
+      // 설치를 확인하는 환경(source === 'github', fresh)은 문서화된 정상 경로라
+      // 어둡게 하지 않는다 (환경 패널·주의 띠와 같은 기준, U3).
+      d.stale = !env.fresh
+      d.github = env.source === 'github' && env.fresh
       if (!first && env.source === 'agent' && env.observedAt && env.observedAt !== prevObserved.get(key) && !d.flying) {
         d.flying = 'out'
         d.carrying = true
@@ -314,6 +342,7 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
       w.path = [{ x: aisleOf(i), y: SEAT_Y }, { x: aisleOf(i), y: 248 }, { x: colX(i) + 24, y: 250 }, { x: aisleOf(i), y: 248 }, { x: aisleOf(i), y: SEAT_Y }, seatOf(i)]
       w.at = 'walk'
       w.next = 'seat'
+      w.strolling = true
     }
   }
 
@@ -345,13 +374,20 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
           w.at = w.next
           w.dir = 'up'
           w.flip = false
+          if (w.strolling) { w.strolling = false; w.hum = 300 }
         }
         w.pose = 'walk'
         continue
       }
       w.anim++
       const busy = busyOf(w.stage)
-      w.pose = w.at === 'seat' ? (busy ? 'type' : w.idle > 1 ? 'sleep' : 'sit') : 'reach'
+      if (w.hum > 0) w.hum--
+      // 자리에서 할 일이 없으면 바로 존다 (산책 직후 콧노래 부를 때만 깨어 있다)
+      w.pose = w.at === 'seat' ? (busy ? 'type' : w.hum > 0 ? 'sit' : 'sleep') : 'reach'
+      // 졸 때 Zzz는 세 번 바뀌는 동안만 보이고, 한참 뒤에 다시 보인다
+      if (w.pose !== 'sleep') { w.chat = 0; w.chatWait = between(30, 120) }
+      else if (w.chat > 0) w.chat--
+      else if (--w.chatWait <= 0) { w.chat = ZZZ_SHOW; w.chatWait = between(900, 1800) }
       // 망치질·렌치질 불꽃
       if (w.at === 'belt' && !calm && w.anim % 16 === 0 && (w.stage === 'dev' || w.stage === 'staging')) {
         for (let k = 0; k < 3; k++) particles.push({ x: w.x + 2, y: BOX_Y + 2, vx: (Math.random() - 0.5) * 1.6, vy: -Math.random() * 1.4, life: 14, color: PAL.yellow, gravity: 0.1 })
@@ -375,6 +411,10 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
         guard.flip = Math.floor(t / 900) % 2 === 1
       }
     }
+    // "이상 무!"는 문 옆에 서 있을 때 가끔만 말한다
+    if (guard.path.length || guard.alert > 0) guard.chat = 0
+    else if (guard.chat > 0) guard.chat--
+    else if (--guard.chatWait <= 0) { guard.chat = GUARD_SHOW; guard.chatWait = between(1200, 2400) }
 
     // 상자: 벨트를 따라 이동, 새 상자는 배출구에서 떨어진다
     for (const b of [...boxes.values()]) {
@@ -647,6 +687,21 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
     if (w.pose === 'walk' && w.stage === 'production' && w.next === 'belt') blit(ctx, tool('scanner'), w.x + 4, w.y - 18)
   }
 
+  /** 멈춰 있을 때의 상태 말풍선: 작업 중 …, 휴식 중 Zzz, 산책 다녀와서 ♪ (이벤트 말풍선이 있으면 그쪽이 먼저) */
+  function idleBubble(w: Worker): Bubble | null {
+    if (w.at === 'walk') return null
+    const step = (period: number, n: number) => (calm ? n - 1 : Math.floor((t + w.anim) / period) % n)
+    if (w.pose === 'sleep') {
+      if (w.chat <= 0) return null
+      const k = calm ? 2 : Math.min(2, Math.floor((ZZZ_SHOW - w.chat) / ZZZ_STEP))
+      return { text: ['z', 'zZ', 'zZz'][k]!, color: '#5a6988', ttl: 1 }
+    }
+    if (w.hum > 0) return { text: ['♪', '♪♫'][step(30, 2)]!, color: '#7a3fb0', ttl: 1 }
+    if (w.pose === 'reach') return { text: tr('열일 중'), color: '#b13e53', ttl: 1 }
+    if (w.pose === 'type') return { text: ['.', '..', '...'][step(20, 3)]!, color: '#333c57', ttl: 1 }
+    return null
+  }
+
   function drawGuard() {
     shadow(guard.x, guard.y)
     blitChar(character(LOOKS.guard, guard.dir, guard.pose, guard.pose === 'walk' ? Math.floor(guard.anim / 6) : 0), guard.x, guard.y, guard.flip)
@@ -661,9 +716,32 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
     }
   }
 
-  function drawBubble(x: number, y: number, b: Bubble) {
+  /** 머리 옆에 붙는 작은 말풍선 — 위쪽의 모니터·벨트를 가리지 않는다. 꼬리는 머리 쪽.
+   *  side = 말풍선이 머리의 어느 쪽에 뜨는지 (x는 그쪽 머리 가장자리) */
+  function drawSideBubble(x: number, y: number, b: Bubble, side: 'right' | 'left' = 'right') {
     ctx.font = F9
-    const w = Math.ceil(ctx.measureText(b.text).width) + 7
+    const w = Math.max(13, Math.ceil(ctx.measureText(b.text).width) + 6)
+    const h = 13
+    const bx = side === 'right' ? Math.round(Math.min(x + 3, W - w - 2)) : Math.round(Math.max(x - 3 - w, 2))
+    const by = Math.round(y)
+    r(bx + 1, by, w - 2, h, FRAME)
+    r(bx, by + 1, w, h - 2, FRAME)
+    r(bx + 1, by + 1, w - 2, h - 2, '#ffffff')
+    if (side === 'right') {
+      r(bx - 2, by + 6, 2, 1, FRAME)
+      r(bx - 1, by + 5, 1, 1, FRAME)
+      r(bx, by + 5, 1, 2, '#ffffff')
+    } else {
+      r(bx + w, by + 6, 2, 1, FRAME)
+      r(bx + w, by + 5, 1, 1, FRAME)
+      r(bx + w - 1, by + 5, 1, 2, '#ffffff')
+    }
+    text(b.text, bx + 2, by + 2, b.color, F9)
+  }
+
+  function drawBubble(x: number, y: number, b: Bubble, minW = 0) {
+    ctx.font = F9
+    const w = Math.max(minW, Math.ceil(ctx.measureText(b.text).width) + 7)
     const h = 13
     const bx = Math.round(Math.min(Math.max(x - w / 2, 4), W - w - 4))
     const by = Math.round(y - h - 4)
@@ -693,7 +771,23 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
   }
 
   function drawDrones() {
-    const offlineLabeled = new Set<number>()
+    const labeled = new Set<number>()
+    // 스테이션 가운데 바닥에 붙는 라벨 — 끊김은 ⊘ 아이콘과 함께, GitHub 기록은 글자만.
+    // 같은 스테이션의 드론이 여러 대면 라벨은 한 번만 그린다.
+    const drawDroneLabel = (d: Drone, label: string, offline: boolean) => {
+      const cx = d.home.x + 16 // = colX(i) + 28
+      if (labeled.has(cx)) return
+      labeled.add(cx)
+      const ly = BELT_Y + 26 + 16 // 통로선(LANE_Y = BELT_Y + 26, '>>'는 ±2) 아래, 책상 위 도색선(DESK_Y - 14)보다 위
+      ctx.font = F9
+      const tw = Math.ceil(ctx.measureText(label).width)
+      const iw = offline ? 8 : 0 // 끊김 아이콘(5px) + 간격(3px)
+      const left = Math.round(cx - (iw + tw) / 2)
+      ctx.fillStyle = 'rgba(20,17,31,0.78)'
+      ctx.fillRect(left - 2, ly - 2, iw + tw + 4, 12)
+      if (offline) blit(ctx, statusIcon('offline'), left, ly + 2)
+      text(label, left + iw, ly, DIM, F9)
+    }
     for (const d of drones) {
       const hover = d.flying || d.stale || calm ? 0 : Math.round(Math.sin(t * 0.08 + d.home.x) * 1.5)
       const x = Math.round(d.x)
@@ -705,19 +799,12 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
         // 관측 끊김: 표시등을 끄고 ⊘ 표시 (확인 불가 ?와 모양으로도 구분)
         r(x + 7, y + 4, 2, 1, '#2a2f40')
         // 글자는 드론 위(벽 간판과 겹침)가 아니라 해당 스테이션 가운데, '>>' 통로선 아래·책상 위 빈 바닥에 둔다
-        const cx = d.home.x + 16 // = colX(i) + 28
-        if (!offlineLabeled.has(cx)) {
-          offlineLabeled.add(cx)
-          const ly = BELT_Y + 26 + 16 // 통로선(LANE_Y = BELT_Y + 26, '>>'는 ±2) 아래, 책상 위 도색선(DESK_Y - 14)보다 위
-          ctx.font = F9
-          const tw = Math.ceil(ctx.measureText(tr('관측 끊김')).width)
-          const left = Math.round(cx - (5 + 3 + tw) / 2)
-          ctx.fillStyle = 'rgba(20,17,31,0.78)'
-          ctx.fillRect(left - 2, ly - 2, 5 + 3 + tw + 4, 12)
-          blit(ctx, statusIcon('offline'), left, ly + 2)
-          text(tr('관측 끊김'), left + 8, ly, DIM, F9)
-        }
-      } else if (!d.flying) r(x + 7, y + 4, 2, 1, Math.floor(t / 12) % 2 ? PAL.green : PAL.blue)
+        drawDroneLabel(d, tr('관측 끊김'), true)
+      } else if (!d.flying) {
+        r(x + 7, y + 4, 2, 1, Math.floor(t / 12) % 2 ? PAL.green : PAL.blue)
+        // GitHub 기록만 있는 환경은 정상이라 드론은 밝게 두고 근거만 라벨로 밝힌다
+        if (d.github) drawDroneLabel(d, tr('GitHub 기록'), false)
+      }
     }
   }
 
@@ -766,8 +853,16 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
     for (const e of forged) blit(ctx, envelope(true), e.x, e.y)
     drawDrones()
     drawStamps()
-    for (const w of workers) if (w.bubble) drawBubble(w.x, w.y - 28, w.bubble)
+    for (const w of workers) {
+      if (w.bubble) drawBubble(w.x, w.y - 28, w.bubble)
+      else {
+        const s = idleBubble(w)
+        if (s) drawSideBubble(w.x + 7, w.y - 25, s)
+      }
+    }
     if (guard.bubble) drawBubble(guard.x + 6, guard.y - 28, guard.bubble)
+    // 문 옆에 서서 지키는 중: 오른쪽은 벽·출입구라 말풍선을 왼쪽에 띄운다
+    else if (guard.chat > 0) drawSideBubble(guard.x - 7, guard.y - 25, { text: tr('이상 무!'), color: '#264b8a', ttl: 1 }, 'left')
     for (const f of floaters) {
       ctx.globalAlpha = Math.min(1, f.ttl / 30)
       text(f.text, f.x, f.y, f.color, F11B, 'center')
@@ -782,7 +877,48 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
     return null
   }
 
-  return { update, frame, hit }
+  // ---- 사람 설명 (툴팁) ----
+  const ROLE: Record<StageKey, string> = {
+    dev: '열린 PR에서 코드를 만드는 단계를 맡아요.',
+    ci: 'CI 자동 검사(테스트·빌드) 결과를 지켜봐요.',
+    staging: 'PR이 테스트 서버(Staging)에 설치됐는지 확인해요.',
+    verify: '사람이 최종 확인하고 승인하는 단계를 맡아요.',
+    production: 'PR이 실제 운영 서버에 배포됐는지 확인해요.',
+  }
+
+  function workerStatus(w: Worker): string {
+    const s = stats(w.stage)
+    if (s && s.failCount > 0) return tr('실패 {n}건을 살피는 중', { n: s.failCount })
+    if (busyOf(w.stage)) {
+      const n = w.stage === 'dev' ? (s?.runCount ?? 0) : (s?.count ?? 0)
+      const doing = w.at === 'belt' || (w.at === 'walk' && w.next === 'belt') ? tr('벨트에서 상자를 확인하는 중') : tr('자리에서 작업하는 중')
+      const unknown = s?.unknownCount ? tr(' (확인 불가 {n}건)', { n: s.unknownCount }) : ''
+      return `${doing} · ${tr('{n}건', { n })}${unknown}`
+    }
+    if (w.strolling) return tr('할 일이 없어 잠깐 산책하는 중')
+    if (w.hum > 0) return tr('산책 다녀와서 콧노래 부르는 중')
+    if (w.at === 'walk') return tr('자리로 돌아가는 중')
+    return tr('할 일이 없어 쉬는 중')
+  }
+
+  function hitPerson(lx: number, ly: number): PersonInfo | null {
+    const on = (e: { x: number; y: number }) => lx >= e.x - 7 && lx <= e.x + 7 && ly >= e.y - 27 && ly <= e.y + 1
+    for (const w of workers) {
+      if (!on(w)) continue
+      const label = stats(w.stage)?.label ?? w.stage
+      return { title: tr('{stage} 담당', { stage: stageName(w.stage, label) }), role: tr(ROLE[w.stage]), status: workerStatus(w) }
+    }
+    if (on(guard)) {
+      const sec = data?.security
+      const status = guard.alert > 0 || guard.path.length
+        ? tr('위조된 보고를 막으러 출입구로 가는 중')
+        : tr('출입구를 지키는 중 · 통과 {ok} · 거부 {bad}', { ok: (sec?.accepted ?? 0).toLocaleString(), bad: (sec?.rejected ?? 0).toLocaleString() })
+      return { title: tr('경비원'), role: tr('에이전트가 보내는 설치 보고의 서명을 검사하고, 위조된 보고는 막아요.'), status }
+    }
+    return null
+  }
+
+  return { update, frame, hit, hitPerson }
 }
 
 // ================= 정적 배경 (한 번만 그린다) =================

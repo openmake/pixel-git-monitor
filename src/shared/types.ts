@@ -24,6 +24,8 @@ export interface MatrixRow {
   author: string
   branch: string
   url: string | null
+  /** 열린 PR (아직 병합되지 않음). 목록 기본 화면은 열린 PR만 보여준다 */
+  open: boolean
   overall: Overall
   overallText: string
   cells: Cell[]
@@ -54,6 +56,8 @@ export interface CollectionStatus {
   lastRunAt: string | null
   ok: boolean | null
   error: string | null
+  /** 배포·커밋 등 부분 실패한 수집 항목 (없으면 null) */
+  partial?: string[] | null
 }
 
 /** 서명 검사대 — 관측 제출·웹훅 서명 검증 결과 */

@@ -1,6 +1,7 @@
 import type { ApprovalStatus, CollectionStatus, EnvStatus, MatrixResponse, MatrixRow, MetaResponse, Overall, ReposResponse, SecurityStatus } from '../shared/types'
-import { createScene, H, stageCenterX, W, type Scene } from './factory'
+import { createScene, H, stageCenterX, W, type PersonInfo, type Scene } from './factory'
 import { detectLang, getLang, overallName, setLang, stageName, t, trServer, type Lang } from '../shared/i18n'
+import { splitPrListRows } from '../shared/prList'
 
 // ---- 화면 언어 (영어·한국어) ----
 const LANG_KEY = 'px-lang'
@@ -34,10 +35,21 @@ let meta: MetaResponse | null = null
 let latest: MatrixResponse | null = null
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, { credentials: 'same-origin', ...init })
-  const body = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error(trServer((body as { error?: string }).error ?? `${url}: ${res.status}`))
-  return body as T
+  // 서버가 멈춰도 요청이 영원히 안 끝나지 않게 10초 타임아웃을 둔다 (U2).
+  // 타임아웃되면 fetch가 거부돼 호출부의 catch → finally로 busy가 해제된다.
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 10_000)
+  try {
+    const res = await fetch(url, { credentials: 'same-origin', ...init, signal: controller.signal })
+    const body = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(trServer((body as { error?: string }).error ?? `${url}: ${res.status}`))
+    return body as T
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') throw new Error(t('서버 응답 시간 초과 (10초)'))
+    throw err
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 function esc(s: string): string {
@@ -114,14 +126,27 @@ function showTooltip(ev: MouseEvent, row: MatrixRow, pinned: boolean) {
   tooltip.hidden = false
 }
 
+function showPersonTooltip(ev: MouseEvent, p: PersonInfo, pinned: boolean) {
+  tooltip.innerHTML = `<b>${esc(p.title)}</b><br>${esc(p.role)}<br><span class="dim">${esc(p.status)}</span>`
+  tooltip.classList.toggle('pinned', pinned)
+  const fr = floor.getBoundingClientRect()
+  const x = ev.clientX - fr.left + floor.scrollLeft
+  const maxX = floor.scrollLeft + floor.clientWidth - Math.min(320, floor.clientWidth - 16) - 8
+  tooltip.style.left = `${Math.max(floor.scrollLeft + 8, Math.min(x + 12, maxX))}px`
+  tooltip.style.top = `${ev.clientY - fr.top + 12}px`
+  tooltip.hidden = false
+}
+
 let lastPointer = 'mouse'
 canvas.addEventListener('pointerdown', (ev) => { lastPointer = ev.pointerType })
 canvas.addEventListener('mousemove', (ev) => {
   if (lastPointer === 'touch' || tooltip.classList.contains('pinned')) return
   const row = scene?.hit(logicalPoint(ev).x, logicalPoint(ev).y) ?? null
   canvas.style.cursor = row?.url ? 'pointer' : 'default'
-  if (!row) { tooltip.hidden = true; return }
-  showTooltip(ev, row, false)
+  if (row) { showTooltip(ev, row, false); return }
+  const person = scene?.hitPerson(logicalPoint(ev).x, logicalPoint(ev).y) ?? null
+  if (person) showPersonTooltip(ev, person, false)
+  else tooltip.hidden = true
 })
 canvas.addEventListener('mouseleave', () => { if (!tooltip.classList.contains('pinned')) tooltip.hidden = true })
 canvas.addEventListener('click', (ev) => {
@@ -129,7 +154,9 @@ canvas.addEventListener('click', (ev) => {
   const row = scene?.hit(p.x, p.y) ?? null
   // 터치는 마우스 올리기가 없으므로: 한 번 탭하면 정보 + 열기 링크를 고정해서 보여 준다
   if (lastPointer === 'touch') {
+    const person = row ? null : scene?.hitPerson(p.x, p.y) ?? null
     if (row) showTooltip(ev, row, true)
+    else if (person) showPersonTooltip(ev, person, true)
     else { tooltip.hidden = true; tooltip.classList.remove('pinned') }
     return
   }
@@ -190,6 +217,7 @@ function renderAttention(el: HTMLElement, items: Attention[]) {
 
 const OVERALL_ORDER: Overall[] = ['fail', 'unknown', 'wait', 'run', 'done']
 let showDone = false
+let showMerged = false
 let lastListHtml = ''
 
 function sortRows(rows: MatrixRow[]): MatrixRow[] {
@@ -208,12 +236,12 @@ function renderPRList(container: HTMLElement, rows: MatrixRow[]) {
   }
   const stages = meta?.stages ?? []
   const sorted = sortRows(rows)
-  const active = sorted.filter((r) => r.overall !== 'done')
-  const done = sorted.filter((r) => r.overall === 'done')
-  const shown = showDone ? [...active, ...done.slice(0, 40)] : active
+  // 기본 화면은 열린 PR만 보여준다. 병합된 PR은 토글 뒤에 붙는다.
+  const view = splitPrListRows(sorted, { showMerged, showDone })
+  const shown = view.shown
 
   let html = `<div class="pr-row header"><div>PR</div><div>${t('제목')}</div>${stages.map((s) => `<div>${esc(stageName(s.key, s.label))}</div>`).join('')}</div>`
-  if (!active.length) html += `<div class="empty-state small">${t('진행 중인 PR이 없습니다')}</div>`
+  if (!view.openTotal) html += `<div class="empty-state small">${t('열린 PR이 없습니다')}</div>`
   for (const row of shown) {
     html += `<div class="pr-row overall-${row.overall}" id="${prRowId(row)}">`
     html += `<div class="pr-cell number">#${row.number}</div>`
@@ -228,8 +256,11 @@ function renderPRList(container: HTMLElement, rows: MatrixRow[]) {
     }
     html += `</div>`
   }
-  if (done.length) {
-    html += `<button type="button" class="more-btn" id="toggleDone" aria-expanded="${showDone}">${showDone ? t('완료 숨기기 ▴') : t('완료 {n}개 보기 ▾', { n: done.length })}</button>`
+  if (view.mergedTotal) {
+    html += `<button type="button" class="more-btn" id="toggleMerged" aria-expanded="${showMerged}">${showMerged ? t('병합된 PR 숨기기 ▴') : t('병합된 PR {n}개 보기 ▾', { n: view.mergedTotal })}</button>`
+  }
+  if (showMerged && view.doneTotal) {
+    html += `<button type="button" class="more-btn" id="toggleDone" aria-expanded="${showDone}">${showDone ? t('완료 숨기기 ▴') : t('완료 {n}개 보기 ▾', { n: view.doneTotal })}</button>`
   }
   // 데이터가 그대로면 다시 그리지 않아 30초 갱신 때 포커스가 사라지지 않는다
   if (html === lastListHtml) return
@@ -241,6 +272,11 @@ function renderPRList(container: HTMLElement, rows: MatrixRow[]) {
 
   container.innerHTML = html
   lastListHtml = html
+  document.getElementById('toggleMerged')?.addEventListener('click', () => {
+    showMerged = !showMerged
+    if (!showMerged) showDone = false
+    if (latest) renderPRList(container, latest.rows)
+  })
   document.getElementById('toggleDone')?.addEventListener('click', () => {
     showDone = !showDone
     if (latest) renderPRList(container, latest.rows)
@@ -319,7 +355,9 @@ function renderApproval(container: HTMLElement, a: ApprovalStatus) {
   }
   panel.hidden = false
   // 내용이 바뀔 때만 다시 그린다 — 입력 중인 칸·버튼이 갱신 주기마다 새로 만들어지지 않게
-  const key = JSON.stringify([a.target?.sha, a.target?.fresh, a.decided?.at, a.session?.actor, a.recent.map((r) => r.at)])
+  // 대상 저장소도 키에 넣는다. 첫 번째 저장소의 staging SHA가 대상이라, 저장소가
+  // 바뀌면 같은 SHA라도 패널을 다시 그려야 한다 (U4).
+  const key = JSON.stringify([a.target?.repo, a.target?.sha, a.target?.fresh, a.decided?.at, a.session?.actor, a.recent.map((r) => r.at)])
   if (key === approvalKey) return
   if (container.contains(document.activeElement) && document.activeElement?.tagName === 'INPUT' && (document.activeElement as HTMLInputElement).value) return
   approvalKey = key
@@ -327,7 +365,7 @@ function renderApproval(container: HTMLElement, a: ApprovalStatus) {
   const tg = a.target
   const decided = a.decided
   let html = `<div class="approval-target">
-      <div><span class="dim">${esc(t('{env}에 설치된 커밋', { env: a.env }))}</span> <code>${tg ? short(tg.sha) : '—'}</code> ${tg ? (tg.fresh ? `<span class="dim">${t('서명 관측됨')}</span>` : `<span class="bad">${t('관측 끊김')}</span>`) : `<span class="bad">${t('관측 없음')}</span>`}</div>
+      <div><span class="dim">${esc(t('{env}에 설치된 커밋', { env: a.env }))}</span> ${tg ? `<code>${esc(tg.repo)}</code> <code>${short(tg.sha)}</code>` : '—'} ${tg ? (tg.fresh ? `<span class="dim">${t('서명 관측됨')}</span>` : `<span class="bad">${t('관측 끊김')}</span>`) : `<span class="bad">${t('관측 없음')}</span>`}</div>
       <div class="approval-state ${decided ? (decided.decision === 'ok' ? 'ok' : 'bad') : 'waiting'}">${decided
         ? `${decided.decision === 'ok' ? t('✓ 확인 완료') : t('✕ 반려')} · ${esc(decided.actor)} · ${clock(decided.at)}${decided.comment ? ` — ${esc(decided.comment)}` : ''}`
         : t('… 이 커밋은 아직 승인되지 않았습니다')}</div>
@@ -561,12 +599,18 @@ async function refresh() {
     const failedRun = data.collection.find((r) => r.ok === false)
     const withRun = data.collection.filter((r) => r.lastRunAt)
     const oldestRun = withRun.reduce<CollectionStatus | undefined>((a, b) => (!a || b.lastRunAt! < a.lastRunAt! ? b : a), undefined)
+    // 부분 실패(C8): PR·체크 수집은 성공했지만 배포·커밋 수집이 실패하면 ok:true에
+    // partial이 붙는다. partial이 없는 응답(구 서버)에서는 조용히 동작하지 않는다.
+    const partialRuns = data.collection.filter((r) => r.partial?.length)
+    const partialKinds = [...new Set(partialRuns.flatMap((r) => r.partial ?? []))]
     if (syncEl) {
       const late = !!oldestRun?.lastRunAt && ageSec(oldestRun.lastRunAt) > (meta?.resyncMinutes ?? 5) * 60 * 2
-      syncEl.textContent = oldestRun?.lastRunAt ? t('GitHub 수집 {ago}', { ago: ago(oldestRun.lastRunAt) }) + (failedRun ? t(' · 실패') : '') : t('GitHub 수집 대기 중')
+      syncEl.textContent = oldestRun?.lastRunAt ? t('GitHub 수집 {ago}', { ago: ago(oldestRun.lastRunAt) }) + (failedRun ? t(' · 실패') : partialKinds.length ? t(' · 일부 실패: {kinds}', { kinds: partialKinds.join(', ') }) : '') : t('GitHub 수집 대기 중')
       syncEl.classList.toggle('bad', !!failedRun)
-      syncEl.classList.toggle('warn', !failedRun && late)
-      syncEl.title = failedRun?.error ? trServer(failedRun.error) : (late ? t('수집 주기({m}분)의 2배가 지났습니다', { m: meta?.resyncMinutes ?? 5 }) : '')
+      syncEl.classList.toggle('warn', !failedRun && (late || partialKinds.length > 0))
+      syncEl.title = failedRun?.error ? trServer(failedRun.error)
+        : partialRuns.length ? `${t('일부 수집 실패')}: ${partialRuns.map((r) => `${r.repo} — ${(r.partial ?? []).join(', ')}`).join(' · ')}`
+        : (late ? t('수집 주기({m}분)의 2배가 지났습니다', { m: meta?.resyncMinutes ?? 5 }) : '')
     }
     const countEl = document.getElementById('prCount')
     if (countEl) countEl.textContent = t('PR {n}개', { n: data.rows.length })

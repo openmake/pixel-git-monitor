@@ -1,6 +1,7 @@
 // 서명 검사대: 관측 에이전트 제출과 GitHub 웹훅을 받아 서명을 검증한 뒤에만 이벤트로 저장한다.
 // 검증 실패는 이유와 함께 기록되어 화면의 경비원이 막아 낸 봉투로 보인다 (비밀값·본문은 남기지 않는다).
 import express, { type Request, type Response } from 'express'
+import { createHash } from 'node:crypto'
 import type { ObservationSubmission, SecurityStatus } from '../shared/types'
 import {
   HEADER_GITHUB_SIGNATURE, HEADER_KEY_ID, HEADER_SIGNATURE, HEADER_TIMESTAMP,
@@ -47,7 +48,7 @@ export interface IngestDeps {
   rateLimit?: { windowMs: number; max: number }
 }
 
-type Verdict = { ok: true } | { ok: false; status: number; reason: string }
+type Verdict = { ok: true; duplicate?: boolean } | { ok: false; status: number; reason: string }
 
 function isIsoDate(s: unknown): s is string {
   return typeof s === 'string' && s.length <= 40 && !Number.isNaN(Date.parse(s))
@@ -158,7 +159,10 @@ export function createIngestRouter(deps: IngestDeps): express.Router {
     if (!signatureMatches(hmacSha256Hex(secret, body), req.get(HEADER_GITHUB_SIGNATURE))) return reject(res, 'github', null, 401, '웹훅 서명 불일치')
 
     const event = req.get('x-github-event') ?? ''
-    const delivery = req.get('x-github-delivery') ?? ''
+    const delivery = req.get('x-github-delivery')
+    // delivery가 없으면 dedupKey가 'gh:'로 고정돼 서로 다른 PR이 조용히
+    // 유실된다. GitHub은 항상 delivery를 보내므로, 없으면 거부한다.
+    if (!delivery) return reject(res, 'github', null, 400, 'x-github-delivery 헤더가 없습니다')
     let p: Record<string, any>
     try {
       p = JSON.parse(body.toString('utf8'))
@@ -169,8 +173,11 @@ export function createIngestRouter(deps: IngestDeps): express.Router {
     if (!repo || !config.repos.includes(repo)) return reject(res, 'github', null, 403, '감시 대상이 아닌 저장소')
 
     const at = now().toISOString()
-    const verdict = storeWebhook(store, event, delivery, repo, p, at)
+    const verdict = storeWebhook(store, event, delivery, repo, p, at, body)
     if (!verdict.ok) return reject(res, 'github', null, verdict.status, verdict.reason)
+    // 중복 재전송은 GitHub 재시도를 막으려고 2xx로 답하되, 저장하지 않고
+    // accepted로 세지 않는다.
+    if (verdict.duplicate) return res.status(200).json({ ok: true, duplicate: true })
     if (event === 'push' && p.ref === `refs/heads/${p.repository?.default_branch}`) deps.onPush?.(repo)
     security.record({ at, channel: 'github', ok: true, keyId: null, reason: `${event} 수신` })
     res.status(202).json({ ok: true })
@@ -179,8 +186,19 @@ export function createIngestRouter(deps: IngestDeps): express.Router {
   return router
 }
 
-function storeWebhook(store: Store, event: string, delivery: string, repo: string, p: Record<string, any>, at: string): Verdict {
+// GitHub 웹훅에는 타임스탬프가 없어 서명된 원본을 그대로 재전송하면 막을 수
+// 없다. 그래서 두 겹으로 막는다: (1) x-github-delivery 기반 dedupKey,
+// (2) occurredAt·본문 해시 기반 2차 dedup — delivery를 회전시켜도 같은
+// 본문은 두 번 저장하지 않는다. 해시 표식은 meta에 남는다.
+function webhookBodyKey(event: string, occurredAt: string, body: Buffer): string {
+  const hash = createHash('sha256').update(event).update('\n').update(occurredAt).update('\n').update(body).digest('hex')
+  return `gh-body:${hash}`
+}
+
+function storeWebhook(store: Store, event: string, delivery: string, repo: string, p: Record<string, any>, at: string, body: Buffer): Verdict {
   const base = { source: 'github' as const, repo, receivedAt: at }
+  const seenBody = (occurredAt: string): boolean => store.getMeta(webhookBodyKey(event, occurredAt, body)) !== null
+  const markBodySeen = (occurredAt: string): void => { store.setMeta(webhookBodyKey(event, occurredAt, body), at) }
   switch (event) {
     case 'ping':
     case 'push':
@@ -188,22 +206,33 @@ function storeWebhook(store: Store, event: string, delivery: string, repo: strin
     case 'pull_request': {
       const pr = p.pull_request
       if (!pr?.number) return { ok: false, status: 400, reason: 'pull_request 본문 없음' }
-      store.insertEvent({ ...base, dedupKey: `gh:${delivery}`, type: 'pull_request', actor: pr.user?.login ?? null, occurredAt: pr.updated_at ?? at, payload: JSON.stringify(pr) })
+      const occurredAt = pr.updated_at ?? at
+      if (seenBody(occurredAt)) return { ok: true, duplicate: true }
+      const inserted = store.insertEvent({ ...base, dedupKey: `gh:${delivery}`, type: 'pull_request', actor: pr.user?.login ?? null, occurredAt, payload: JSON.stringify(pr) })
+      if (inserted.duplicate) return { ok: true, duplicate: true }
+      markBodySeen(occurredAt)
       return { ok: true }
     }
     case 'check_run': {
       const run = p.check_run
       if (!run?.id) return { ok: false, status: 400, reason: 'check_run 본문 없음' }
-      for (const pr of (run.pull_requests ?? []) as { number: number }[]) {
-        store.insertEvent({
+      const occurredAt = run.completed_at ?? run.started_at ?? at
+      if (seenBody(occurredAt)) return { ok: true, duplicate: true }
+      const prs = (run.pull_requests ?? []) as { number: number }[]
+      let anyInserted = false
+      for (const pr of prs) {
+        const inserted = store.insertEvent({
           ...base,
           dedupKey: `gh:${delivery}:${pr.number}`,
           type: 'check_run',
           actor: null,
-          occurredAt: run.completed_at ?? run.started_at ?? at,
+          occurredAt,
           payload: JSON.stringify({ id: run.id, name: run.name, status: run.status, conclusion: run.conclusion, pr_number: pr.number, pr_sha: run.head_sha }),
         })
+        if (!inserted.duplicate) anyInserted = true
       }
+      if (prs.length > 0 && !anyInserted) return { ok: true, duplicate: true }
+      markBodySeen(occurredAt)
       return { ok: true }
     }
     case 'deployment_status': {
@@ -211,7 +240,11 @@ function storeWebhook(store: Store, event: string, delivery: string, repo: strin
       if (p.deployment_status?.state !== 'success') return { ok: true }
       const d = p.deployment
       if (!d?.id || !d.sha || !d.environment) return { ok: false, status: 400, reason: 'deployment 본문 없음' }
-      store.insertEvent({ ...base, dedupKey: `gh:${delivery}`, type: 'deployment', actor: null, occurredAt: p.deployment_status.updated_at ?? at, payload: JSON.stringify({ id: d.id, sha: d.sha, environment: d.environment }) })
+      const occurredAt = p.deployment_status.updated_at ?? at
+      if (seenBody(occurredAt)) return { ok: true, duplicate: true }
+      const inserted = store.insertEvent({ ...base, dedupKey: `gh:${delivery}`, type: 'deployment', actor: null, occurredAt, payload: JSON.stringify({ id: d.id, sha: d.sha, environment: d.environment }) })
+      if (inserted.duplicate) return { ok: true, duplicate: true }
+      markBodySeen(occurredAt)
       return { ok: true }
     }
     default:
