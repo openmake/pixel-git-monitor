@@ -228,7 +228,7 @@ npm run build && npm start
 ## 테스트
 
 ```bash
-npm test          # 148개: 판정 엔진 · 자동 검증 · 서명 검증 · 웹훅 · 관측 에이전트 · 수동 승인 · 저장소 연결 · 번역
+npm test          # 155개: 판정 엔진 · 자동 검증 · 서명 검증 · 웹훅 · 관측 에이전트 · 수동 승인 · 저장소 연결 · 번역
 npm run typecheck
 ```
 
