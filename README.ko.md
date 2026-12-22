@@ -40,6 +40,7 @@ npm run build && npm start      # http://127.0.0.1:4820
 - 최대 10개까지 연결합니다. 연결을 해제하면 그 저장소의 PR은 화면에서 빠지고, 기록은 남습니다.
 - 공개 저장소는 토큰 없이도 됩니다(API 60회/시간이라 수집 주기가 30분으로 늘어납니다). 비공개 저장소는 읽기 권한이 있는 토큰이 필요합니다(아래 참고).
 - 목록을 바꿀 수 있는 사람: 승인자(`approval.approvers`)가 설정돼 있으면 로그인한 승인자(CSRF 토큰 포함), 없으면 모니터 서버 컴퓨터(`localhost`)에서 보낸 요청만 받습니다. 또 허용된 Host(`approval.allowedHosts` 또는 `PIXEL_ALLOWED_HOSTS`)와 같은 출처(Origin)여야 합니다. 외부에 열린 모니터를 아무나 바꾸지 못하게 하기 위해서입니다.
+- 수동 승인(`approval.enabled`)을 켜지 않아도 승인자 계정만 넣으면 됩니다. 그러면 LAN·외부 주소에서도 저장소 연결 칸 아래 로그인 폼으로 로그인해 연결·해제할 수 있고, 검증 단계는 계속 자동으로 진행됩니다.
 - 같은 컴퓨터의 리버스 프록시 뒤에서 실행하면 모든 요청이 로컬로 보이므로, 그때는 반드시 승인자를 설정하세요.
 - 연결한 목록은 DB에 저장됩니다. 설정 파일의 `repos`는 첫 실행 때의 초기 목록일 뿐입니다.
 
@@ -218,6 +219,7 @@ npm run build && npm start
 | `github.tokenEnv` / `webhookSecretEnv` | 토큰 / 웹훅 비밀값 환경변수 이름 |
 | `github.checks` | 필수 CI 체크 이름 |
 | `agents[]` | 관측 키: `keyId`, 보고할 수 있는 `env`, 비밀값 환경변수 `secretEnv` |
+| `repoSettings` | (선택) 저장소별 설정. 키는 `owner/repo`. `checks`: 이 저장소의 필수 CI 체크(없으면 `github.checks`), `skipStages`: 이 저장소에 없는 단계(`staging`·`verify`·`production`). `staging`을 빼면 `verify`도 해당 없음이 됩니다 |
 | `approval` | 수동 승인: `enabled`(기본 `false` = 자동 검증), 승인할 `env`, `approvers[]`, `allowedHosts` |
 | `freshness` | 관측 신선도(분), 서명 타임스탬프 허용 오차(초) |
 | `collection` | 재동기화 주기(분), 저장소당 PR 수 |

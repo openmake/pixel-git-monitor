@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import { openStore } from '../src/server/db'
 import { buildFacts, evaluate, includesCommit } from '../src/server/engine'
+import type { MonitorConfig } from '../src/server/config'
 import { REPO, sha, testConfig } from './helpers'
 
 const NOW = '2026-11-28T00:10:00.000Z'
 const T = '2026-11-28T00:08:00.000Z'
 
-function line(opts: { staging?: string; production?: string; approval?: { sha: string; decision: 'ok' | 'ng' }; observedAt?: string; approvalOn?: boolean }) {
-  const config = testConfig(opts.approvalOn === false ? {} : { approval: { enabled: true, env: 'staging', approvers: [] } })
+function line(opts: { staging?: string; production?: string; approval?: { sha: string; decision: 'ok' | 'ng' }; observedAt?: string; approvalOn?: boolean; repoSettings?: MonitorConfig['repoSettings']; open?: boolean }) {
+  const config = testConfig({
+    ...(opts.approvalOn === false ? {} : { approval: { enabled: true, env: 'staging', approvers: [] } }),
+    ...(opts.repoSettings ? { repoSettings: opts.repoSettings } : {}),
+  })
   const store = openStore(':memory:')
   const ev = (type: string, payload: unknown, extra: Partial<{ actor: string; at: string }> = {}) => store.insertEvent({
     source: 'resync', dedupKey: `${type}:${Math.random()}`, type, actor: extra.actor ?? null, repo: REPO,
@@ -15,7 +19,9 @@ function line(opts: { staging?: string; production?: string; approval?: { sha: s
   })
   // 기본 브랜치: c(최신) → b(PR 병합) → a
   ev('main_commits', { shas: [sha('c'), sha('b'), sha('a')] })
-  ev('pull_request', { number: 1, title: 'PR', user: { login: 'u' }, head: { ref: 'x', sha: sha('9') }, state: 'closed', merged_at: T, merge_commit_sha: sha('b'), updated_at: T })
+  ev('pull_request', opts.open
+    ? { number: 1, title: 'PR', user: { login: 'u' }, head: { ref: 'x', sha: sha('9') }, state: 'open', merged_at: null, merge_commit_sha: null, updated_at: T }
+    : { number: 1, title: 'PR', user: { login: 'u' }, head: { ref: 'x', sha: sha('9') }, state: 'closed', merged_at: T, merge_commit_sha: sha('b'), updated_at: T })
   ev('check_run', { id: 1, name: 'ci', status: 'completed', conclusion: 'success', pr_number: 1, pr_sha: sha('9') })
   const at = opts.observedAt ?? T
   if (opts.staging) ev('observation', { env: 'staging', sha: opts.staging, key_id: 'stg-key' }, { at })
@@ -132,5 +138,42 @@ describe('공장 라인 판정 — 자동 검증 (기본)', () => {
   it('staging을 거치지 않고 운영에 나갔으면 검증은 해당 없음', () => {
     const row = line({ staging: sha('a'), production: sha('c'), approvalOn: false })
     expect(statusOf(row).verify).toBe('na')
+  })
+})
+
+describe('저장소별 설정 (repoSettings)', () => {
+  const localOnly = { [REPO.toUpperCase()]: { skipStages: ['staging', 'verify', 'production'] as const } } as unknown as MonitorConfig['repoSettings']
+
+  it('배포 단계가 없는 저장소는 CI만 통과하면 완료다 (키 대소문자 무시)', () => {
+    for (const approvalOn of [true, false]) {
+      const row = line({ repoSettings: localOnly, approvalOn })
+      expect(statusOf(row)).toEqual({ dev: 'pass', ci: 'pass', staging: 'na', verify: 'na', production: 'na' })
+      expect(row.overall).toBe('done')
+      expect(row.station).toBeNull()
+    }
+  })
+
+  it('배포 단계가 없어도 열린 PR은 완료가 아니다', () => {
+    const row = line({ repoSettings: localOnly, open: true })
+    expect(row.overall).toBe('wait')
+  })
+
+  it('staging만 없으면 검증도 빠지고 운영 설치를 기다린다', () => {
+    const rs = { [REPO]: { skipStages: ['staging'] } } as MonitorConfig['repoSettings']
+    expect(statusOf(line({ repoSettings: rs }))).toMatchObject({ staging: 'na', verify: 'na', production: 'unknown' })
+    const done = line({ repoSettings: rs, production: sha('c') })
+    expect(statusOf(done)).toMatchObject({ staging: 'na', verify: 'na', production: 'pass' })
+    expect(done.overall).toBe('done')
+    // 수동 승인이 켜져 있어도 검증이 없으니 운영 '배포 대기'를 승인 대기로 가리지 않는다
+    expect(statusOf(line({ repoSettings: rs, production: sha('a') })).production).toBe('wait')
+    // CI를 통과한 열린 PR은 운영 단계에서 병합을 기다린다
+    const open = line({ repoSettings: rs, open: true })
+    expect(open.station).toBe('production')
+  })
+
+  it('저장소별 필수 체크 이름을 쓴다', () => {
+    const row = line({ repoSettings: { [REPO]: { checks: ['other'] } }, approvalOn: false })
+    expect(statusOf(row).ci).toBe('wait')
+    expect(statusOf(line({ repoSettings: { [REPO]: { checks: ['ci'] } }, approvalOn: false })).ci).toBe('pass')
   })
 })

@@ -40,6 +40,7 @@ Open the page and enter a GitHub repository address in the **저장소 연결** 
 - Up to 10 repositories. Removing one hides its PRs but keeps the recorded history.
 - Public repositories work without a token (60 API requests/hour, so collection slows to every 30 minutes). Private repositories need a token with read access (see below).
 - Who can change the list: if approvers are configured (`approval.approvers`), a logged-in approver (with CSRF token); otherwise only requests made on the monitor machine itself (`localhost`). Requests must also come from an allowed Host (`approval.allowedHosts`, or `PIXEL_ALLOWED_HOSTS`) and the same Origin. This keeps an exposed monitor from being changed by anyone.
+- You do not need to turn on manual approval (`approval.enabled`) for this — adding approver accounts is enough. A login form then appears under the repository field, so you can connect/disconnect from a LAN or external address while verification stays automatic.
 - If you run the monitor behind a reverse proxy on the same machine, every request looks local — configure approvers in that case.
 - The connected list is stored in the database; `repos` in the config file is only the initial list for the first run.
 
@@ -218,6 +219,7 @@ npm run build && npm start
 | `github.tokenEnv` / `webhookSecretEnv` | Names of the token / webhook secret environment variables |
 | `github.checks` | Names of required CI checks |
 | `agents[]` | Observation keys: `keyId`, the `env` it may report, secret environment variable `secretEnv` |
+| `repoSettings` | (Optional) Per-repository settings keyed by `owner/repo`. `checks`: required CI checks for that repository (default `github.checks`); `skipStages`: stages it does not have (`staging`, `verify`, `production`). Skipping `staging` also makes `verify` not applicable |
 | `approval` | Manual approval: `enabled` (default `false` = automatic verification), the `env` to approve, `approvers[]`, `allowedHosts` |
 | `freshness` | Observation freshness (minutes), signature timestamp tolerance (seconds) |
 | `collection` | Resync interval (minutes), PRs per repository |

@@ -78,6 +78,13 @@ describe('config', () => {
     expect(() => validateConfig({ ...minConfig, collection: { resyncMinutes: 2, pullsPerRepo: 2.5 } })).toThrow()
   })
 
+  it('repoSettings 형식을 검사한다', () => {
+    expect(() => validateConfig({ ...minConfig, repoSettings: { 'a/b': { checks: ['x'], skipStages: ['staging', 'verify', 'production'] } } })).not.toThrow()
+    expect(() => validateConfig({ ...minConfig, repoSettings: { 'a/b': { skipStages: ['ci'] } } })).toThrow()
+    expect(() => validateConfig({ ...minConfig, repoSettings: { 'a/b': { checks: [] } } })).toThrow()
+    expect(() => validateConfig({ ...minConfig, repoSettings: { 'not-a-repo': {} } })).toThrow()
+  })
+
   it('apiBaseUrl 끝의 /는 떼어낸다', () => {
     const c = validateConfig({ ...minConfig, github: { ...minConfig.github, apiBaseUrl: 'https://api.github.com/' } })
     expect(c.github.apiBaseUrl).toBe('https://api.github.com')

@@ -32,9 +32,21 @@ export interface ApprovalConfig {
   allowedHosts?: string[]
 }
 
+/** 저장소마다 다른 점. 지정하지 않은 항목은 전체 설정을 따른다 */
+export interface RepoSettings {
+  /** 이 저장소의 필수 CI 체크 이름 (없으면 github.checks) */
+  checks?: string[]
+  /** 이 저장소에는 없는 단계. staging을 빼면 사람 확인(verify)도 해당 없음이 된다 */
+  skipStages?: SkippableStage[]
+}
+export type SkippableStage = 'staging' | 'verify' | 'production'
+const SKIPPABLE: readonly SkippableStage[] = ['staging', 'verify', 'production']
+
 export interface MonitorConfig {
   title: string
   repos: string[]
+  /** 키는 owner/repo (대소문자 무시) */
+  repoSettings?: Record<string, RepoSettings>
   environments: EnvironmentConfig[]
   github: {
     tokenEnv: string
@@ -93,6 +105,14 @@ export function validateConfig(raw: unknown): MonitorConfig {
   if (!(Number.isInteger(c.collection?.pullsPerRepo) && c.collection.pullsPerRepo > 0)) fail('collection.pullsPerRepo 양의 정수 필요')
   if (!(c.ui?.refreshSeconds > 0)) fail('ui.refreshSeconds 양수 필요')
 
+  c.repoSettings ??= {}
+  if (typeof c.repoSettings !== 'object' || Array.isArray(c.repoSettings)) fail('repoSettings는 객체여야 함')
+  for (const [repo, rs] of Object.entries(c.repoSettings)) {
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) fail(`repoSettings 키 형식 오류: ${repo}`)
+    if (rs.checks !== undefined && !(Array.isArray(rs.checks) && rs.checks.length && rs.checks.every((x) => typeof x === 'string' && x))) fail(`repoSettings[${repo}].checks는 비어 있지 않은 문자열 배열이어야 함`)
+    if (rs.skipStages !== undefined && !(Array.isArray(rs.skipStages) && rs.skipStages.every((x) => SKIPPABLE.includes(x)))) fail(`repoSettings[${repo}].skipStages는 ${SKIPPABLE.join('·')} 중에서만`)
+  }
+
   const envKeys = new Set(c.environments.map((e) => e.key))
   if (envKeys.size !== c.environments.length) fail('environments.key 중복')
   c.agents ??= []
@@ -109,15 +129,15 @@ export function validateConfig(raw: unknown): MonitorConfig {
   }
 
   c.approval ??= { enabled: false, env: envByRole(c, 'staging').key, approvers: [] }
-  if (c.approval.enabled) {
-    if (!envKeys.has(c.approval.env)) fail(`approval.env가 environments에 없음: ${c.approval.env}`)
-    const names = new Set<string>()
-    for (const p of c.approval.approvers ?? []) {
-      if (!/^[a-z0-9._-]{2,32}$/.test(p.name ?? '')) fail(`approval.approvers.name 형식 오류: ${p.name}`)
-      if (names.has(p.name)) fail(`approval.approvers.name 중복: ${p.name}`)
-      names.add(p.name)
-      if (!/^scrypt\$[0-9a-f]{32}\$[0-9a-f]{128}$/.test(p.passwordHash ?? '')) fail(`approval.approvers[${p.name}].passwordHash 형식 오류`)
-    }
+  c.approval.approvers ??= []
+  if (c.approval.enabled && !envKeys.has(c.approval.env)) fail(`approval.env가 environments에 없음: ${c.approval.env}`)
+  // 승인자 계정은 수동 승인이 꺼져 있어도 저장소 연결용 로그인에 쓰이므로 항상 검사한다
+  const approverNames = new Set<string>()
+  for (const p of c.approval.approvers) {
+    if (!/^[a-z0-9._-]{2,32}$/.test(p.name ?? '')) fail(`approval.approvers.name 형식 오류: ${p.name}`)
+    if (approverNames.has(p.name)) fail(`approval.approvers.name 중복: ${p.name}`)
+    approverNames.add(p.name)
+    if (!/^scrypt\$[0-9a-f]{32}\$[0-9a-f]{128}$/.test(p.passwordHash ?? '')) fail(`approval.approvers[${p.name}].passwordHash 형식 오류`)
   }
 
   c.freshness = { observationMinutes: c.freshness?.observationMinutes ?? 5, maxClockSkewSeconds: c.freshness?.maxClockSkewSeconds ?? 300 }
@@ -128,4 +148,16 @@ export function validateConfig(raw: unknown): MonitorConfig {
 
 export function envByRole(config: MonitorConfig, role: EnvRole): EnvironmentConfig {
   return config.environments.find((e) => e.role === role)!
+}
+
+/** 저장소별 설정 (키 대소문자 무시) */
+export function repoSettingsOf(config: MonitorConfig, repo: string): RepoSettings {
+  const lower = repo.toLowerCase()
+  for (const [k, v] of Object.entries(config.repoSettings ?? {})) if (k.toLowerCase() === lower) return v
+  return {}
+}
+
+/** 저장소의 필수 CI 체크 이름 */
+export function checksFor(config: MonitorConfig, repo: string): string[] {
+  return repoSettingsOf(config, repo).checks ?? config.github.checks
 }

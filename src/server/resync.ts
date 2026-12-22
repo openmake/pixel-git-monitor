@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { MonitorConfig } from './config'
+import { checksFor, type MonitorConfig } from './config'
 import { EVENT_RETENTION_DAYS, type Store, type NewEvent } from './db'
 import { buildFacts, type PRFact } from './engine'
 
@@ -163,14 +163,15 @@ export async function resyncRepo(deps: {
     store.setMeta(cycleKey, String(cycle))
     const recheckFailed = cycle % FAILED_CHECK_RECHECK_EVERY === 0
     const facts = buildFacts(store.listEvents(), config)
+    const checks = checksFor(config, repo)
     const currentNumbers = new Set(prs.map((pr) => pr.number))
     const targets: { number: number; sha: string; priority: number; order: number }[] = []
 
     for (const [index, pr] of prs.entries()) {
       const fact = facts.prs.get(`${repo}#${pr.number}`)
-      const complete = hasCompleteChecks(fact, config.github.checks)
+      const complete = hasCompleteChecks(fact, checks)
       // 열린 PR은 체크 재실행을 반영해야 하므로 완료됐어도 매번 조회한다
-      if (pr.state === 'open' || !complete || (recheckFailed && hasFailedChecks(fact, config.github.checks))) {
+      if (pr.state === 'open' || !complete || (recheckFailed && hasFailedChecks(fact, checks))) {
         targets.push({ number: pr.number, sha: pr.head.sha, priority: pr.state === 'open' ? 0 : 1, order: index })
       }
     }
@@ -179,7 +180,7 @@ export async function resyncRepo(deps: {
     for (const fact of facts.prs.values()) {
       if (fact.repo !== repo || currentNumbers.has(fact.number) || !fact.headSha) continue
       if (fact.state !== 'open' && !fact.mergedAt) continue
-      if (hasCompleteChecks(fact, config.github.checks) && !(recheckFailed && hasFailedChecks(fact, config.github.checks))) continue
+      if (hasCompleteChecks(fact, checks) && !(recheckFailed && hasFailedChecks(fact, checks))) continue
       targets.push({ number: fact.number, sha: fact.headSha, priority: 2, order: -fact.number })
     }
 

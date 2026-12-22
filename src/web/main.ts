@@ -461,8 +461,11 @@ function renderApproval(container: HTMLElement, a: ApprovalStatus) {
 
 let repoKey = ''
 let repoBusy = false
-function renderRepos(container: HTMLElement, r: ReposResponse, csrf: string | null) {
-  const key = JSON.stringify([r.repos, r.mode, r.canEdit])
+/** approvalShown: 승인 데스크가 보이면 로그인 폼은 그쪽에 있으니 여기서는 그리지 않는다 */
+function renderRepos(container: HTMLElement, r: ReposResponse, approvalShown: boolean) {
+  const csrf = r.session?.csrf ?? null
+  const ownLogin = r.mode === 'login' && !approvalShown
+  const key = JSON.stringify([r.repos, r.mode, r.canEdit, r.session?.actor, ownLogin])
   if (key === repoKey) return
   // 주소를 입력하는 중이면 갱신 주기마다 다시 그리지 않는다
   if (container.contains(document.activeElement) && document.activeElement?.tagName === 'INPUT' && (document.activeElement as HTMLInputElement).value) return
@@ -473,15 +476,26 @@ function renderRepos(container: HTMLElement, r: ReposResponse, csrf: string | nu
   const hint = r.mode === 'demo'
     ? t('데모에서는 저장소를 연결할 수 없습니다')
     : !r.canEdit
-      ? (r.mode === 'login' ? t('승인자로 로그인하면 저장소를 연결·해제할 수 있습니다') : t('저장소 연결은 모니터 서버 컴퓨터(localhost)에서 열었을 때만 할 수 있습니다'))
+      ? (r.mode === 'login'
+        ? (r.session ? t('이 주소는 허용된 Host가 아니라 저장소를 바꿀 수 없습니다') : t('승인자로 로그인하면 저장소를 연결·해제할 수 있습니다'))
+        : t('저장소 연결은 모니터 서버 컴퓨터(localhost)에서 열었을 때만 할 수 있습니다'))
       : full ? t('저장소는 {max}개까지 연결할 수 있습니다', { max: r.max }) : t('공개 저장소는 바로, 비공개 저장소는 읽기 권한이 있는 토큰이 있어야 연결됩니다')
 
   let html = `<form class="repo-form" id="repoForm">
       <input name="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://github.com/owner/repo" aria-label="${t('GitHub 저장소 주소')}" ${editable ? '' : 'disabled'} required>
       <button type="submit" ${editable ? '' : 'disabled'}>${t('연결')}</button>
     </form>
-    <div class="dim hint">${esc(hint)}</div>
-    <div class="approval-msg" id="repoMsg" role="status"></div>`
+    <div class="dim hint">${esc(hint)}</div>`
+  if (ownLogin && !r.session) {
+    html += `<form class="approval-login repo-login" id="repoLoginForm">
+        <input name="name" autocomplete="username" placeholder="${t('승인자 이름')}" required aria-label="${t('승인자 이름')}">
+        <input name="password" type="password" autocomplete="current-password" placeholder="${t('비밀번호')}" required aria-label="${t('비밀번호')}">
+        <button type="submit">${t('로그인')}</button>
+      </form>`
+  } else if (ownLogin && r.session) {
+    html += `<div class="dim repo-login">${t('로그인: ')}<b>${esc(r.session.actor)}</b> · <button type="button" class="link" id="repoLogoutBtn">${t('로그아웃')}</button></div>`
+  }
+  html += `<div class="approval-msg" id="repoMsg" role="status"></div>`
   html += r.repos.length
     ? `<ul class="repo-list">${r.repos.map((repo) => `<li>
         <a href="https://github.com/${esc(repo)}" target="_blank" rel="noopener noreferrer">${esc(repo)}</a>
@@ -495,6 +509,33 @@ function renderRepos(container: HTMLElement, r: ReposResponse, csrf: string | nu
     if (el) { el.textContent = s; el.className = `approval-msg ${bad ? 'bad' : 'ok'}` }
   }
   const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(csrf ? { 'x-px-csrf': csrf } : {}) }
+
+  document.getElementById('repoLoginForm')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault()
+    if (repoBusy) return
+    repoBusy = true
+    const f = new FormData(ev.target as HTMLFormElement)
+    try {
+      await fetchJson('/api/approval/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: f.get('name'), password: f.get('password') }),
+      })
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      repoKey = ''
+      await refresh()
+    } catch (err) {
+      msg(err instanceof Error ? err.message : String(err), true)
+    } finally {
+      repoBusy = false
+    }
+  })
+
+  document.getElementById('repoLogoutBtn')?.addEventListener('click', async () => {
+    await fetchJson('/api/approval/logout', { method: 'POST' }).catch(() => null)
+    repoKey = ''
+    await refresh()
+  })
 
   document.getElementById('repoForm')?.addEventListener('submit', async (ev) => {
     ev.preventDefault()
@@ -578,7 +619,7 @@ async function refresh() {
   try {
     const [data, repos] = await Promise.all([fetchJson<MatrixResponse>('/api/matrix'), fetchJson<ReposResponse>('/api/repos')])
     latest = data
-    renderRepos(document.getElementById('repoBody')!, repos, data.approval.session?.csrf ?? null)
+    renderRepos(document.getElementById('repoBody')!, repos, data.approval.enabled)
     scene?.update(data)
 
     const items = attentionItems(data)

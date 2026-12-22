@@ -23,9 +23,9 @@ function fakeReader(known: Record<string, string>): GithubReader & { calls: stri
   }
 }
 
-async function setup(opts: { local?: boolean; reader?: GithubReader | null; login?: boolean } = {}) {
+async function setup(opts: { local?: boolean; reader?: GithubReader | null; login?: boolean; manualApproval?: boolean } = {}) {
   const config = testConfig(opts.login
-    ? { approval: { enabled: true, env: 'staging', approvers: [{ name: 'alice', passwordHash: await hashPassword('correct horse battery') }] } }
+    ? { approval: { enabled: opts.manualApproval ?? true, env: 'staging', approvers: [{ name: 'alice', passwordHash: await hashPassword('correct horse battery') }] } }
     : {})
   const added: string[] = []
   const reader = opts.reader === null ? undefined : opts.reader ?? fakeReader({ 'acme/widgets': 'Acme/Widgets' })
@@ -117,6 +117,32 @@ describe('저장소 연결', () => {
     expect((await s.add('acme/widgets', { cookie })).status).toBe(401)
     expect((await s.list({ cookie })).canEdit).toBe(true)
     expect((await s.add('acme/widgets', { cookie, 'x-px-csrf': csrf })).status).toBe(201)
+  })
+
+  it('수동 승인이 꺼져 있어도 승인자 계정이 있으면 외부에서 로그인해 바꿀 수 있다', async () => {
+    const s = await setup({ login: true, manualApproval: false, local: false })
+    const before = await s.list()
+    expect(before.mode).toBe('login')
+    expect(before.canEdit).toBe(false)
+    expect((await s.add('acme/widgets')).status).toBe(401)
+    const login = await fetch(`${s.base}/api/approval/login`, { method: 'POST', headers: { 'content-type': 'application/json', origin: s.base }, body: JSON.stringify({ name: 'alice', password: 'correct horse battery' }) })
+    expect(login.status).toBe(200)
+    const cookie = login.headers.get('set-cookie')!.split(';')[0]!
+    const { csrf } = await login.json() as { csrf: string }
+    const after = await s.list({ cookie })
+    expect(after.canEdit).toBe(true)
+    expect(after.session).toEqual({ actor: 'alice', csrf })
+    expect((await s.add('acme/widgets', { cookie, 'x-px-csrf': csrf })).status).toBe(201)
+    // 수동 승인 자체는 여전히 꺼져 있다
+    const decide = await fetch(`${s.base}/api/approval/decide`, { method: 'POST', headers: { 'content-type': 'application/json', origin: s.base, cookie, 'x-px-csrf': csrf }, body: JSON.stringify({ sha: 'a'.repeat(40), decision: 'ok' }) })
+    expect(decide.status).toBe(404)
+  })
+
+  it('승인자 계정이 없으면 수동 승인이 꺼진 상태에서 로그인 경로도 닫혀 있다', async () => {
+    const s = await setup()
+    const login = await fetch(`${s.base}/api/approval/login`, { method: 'POST', headers: { 'content-type': 'application/json', origin: s.base }, body: JSON.stringify({ name: 'alice', password: 'x' }) })
+    expect(login.status).toBe(404)
+    expect((await s.list()).session).toBeNull()
   })
 
   it('데모(GitHub 리더 없음)에서는 연결할 수 없다', async () => {

@@ -150,4 +150,6 @@ export interface ReposResponse {
   /** login: 승인자 로그인 필요 · local: 서버 컴퓨터(localhost)에서만 · demo: 데모라 연결 불가 */
   mode: 'login' | 'local' | 'demo'
   canEdit: boolean
+  /** login 모드에서 로그인돼 있으면 승인자 이름과 CSRF 토큰 */
+  session: { actor: string; csrf: string } | null
 }

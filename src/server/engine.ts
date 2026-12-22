@@ -1,4 +1,4 @@
-import type { MonitorConfig } from './config'
+import { checksFor, repoSettingsOf, type MonitorConfig } from './config'
 import type { StoredEvent } from './db'
 import type {
   ApprovalRecord, Cell, CellStatus, EnvRole, EnvStatus, FactoryStage, FactoryStatus, MatrixRow, Overall, StageKey,
@@ -235,7 +235,7 @@ export function includesCommit(commits: CommitOrder, repo: string, installed: st
  * 테스트에 명시한다.
  */
 function evaluateCI(pr: PRFact, config: MonitorConfig): { status: CellStatus; detail?: string } {
-  const requiredChecks = config.github.checks
+  const requiredChecks = checksFor(config, pr.repo)
   if (!pr.checks.length) return { status: 'wait' }
 
   const latest = new Map<string, { status: string; conclusion: string | null }>()
@@ -363,6 +363,7 @@ export function evaluate(opts: { facts: Facts; config: MonitorConfig; now: strin
 
     const open = !pr.mergedAt
     const ciStatus = evaluateCI(pr, config)
+    const skip = new Set(repoSettingsOf(config, pr.repo).skipStages ?? [])
     const envOf = (envName: string) => environments.find((e) => e.env === envName && e.repo === pr.repo)
 
     const dev: Cell = open
@@ -383,14 +384,20 @@ export function evaluate(opts: { facts: Facts; config: MonitorConfig; now: strin
     let verify: Cell
     let production: Cell
     if (open) {
-      staging = ciStatus.status === 'pass' ? { stage: 'staging', status: 'wait', text: '병합 대기', sha: null } : NA('staging', '미병합')
+      // CI를 통과한 열린 PR은 다음에 있는 배포 단계(staging, 없으면 운영)에서 병합을 기다린다
+      const mergeWait = ciStatus.status !== 'pass' ? null : !skip.has('staging') ? 'staging' : !skip.has('production') ? 'production' : null
+      const waitOr = (stage: StageKey): Cell => (mergeWait === stage ? { stage, status: 'wait', text: '병합 대기', sha: null } : NA(stage, '미병합'))
+      staging = waitOr('staging')
       verify = NA('verify', '미병합')
-      production = NA('production', '미병합')
+      production = waitOr('production')
     } else {
-      staging = envCell('staging', envOf(stagingEnv), pr, facts, label('staging'))
-      production = envCell('production', envOf(prodEnv), pr, facts, label('production'))
+      staging = skip.has('staging') ? NA('staging', `${label('staging')} 없음`) : envCell('staging', envOf(stagingEnv), pr, facts, label('staging'))
+      production = skip.has('production') ? NA('production', `${label('production')} 없음`) : envCell('production', envOf(prodEnv), pr, facts, label('production'))
 
-      if (!config.approval.enabled) {
+      if (skip.has('verify') || skip.has('staging')) {
+        // staging이 없는 저장소는 staging을 근거로 하는 검증 단계도 없다
+        verify = NA('verify', skip.has('staging') ? `${label('staging')} 없음` : '검증 없음')
+      } else if (!config.approval.enabled) {
         // 자동 검증: 병합 커밋이 staging에 설치된 것이 서명된 관측으로 확인되면 자동으로 통과한다
         if (staging.status === 'pass') verify = { stage: 'verify', status: 'pass', text: '자동 검증 통과', sha: staging.sha }
         else if (staging.status === 'unknown') verify = { stage: 'verify', status: 'unknown', text: '검증 불가 (staging 확인 불가)', sha: null }
@@ -409,11 +416,13 @@ export function evaluate(opts: { facts: Facts; config: MonitorConfig; now: strin
         else verify = NA('verify', 'staging 대기')
       }
       // 수동 승인 전이면 운영 '배포 대기'는 아직 해당 없음으로 둔다
-      if (config.approval.enabled && verify.status !== 'pass' && production.status === 'wait') production = NA('production', '승인 대기', production.sha)
+      if (config.approval.enabled && verify.status !== 'pass' && verify.status !== 'na' && production.status === 'wait') production = NA('production', '승인 대기', production.sha)
     }
 
     const cells: Cell[] = [dev, ci, staging, verify, production]
-    const overall = overallFromCells(cells)
+    // 배포 단계가 하나도 없는 저장소에서도 열린 PR은 끝난 것이 아니다
+    const judgedOverall = overallFromCells(cells)
+    const overall = open && judgedOverall === 'done' ? 'wait' : judgedOverall
     counts[overall]++
 
     rows.push({

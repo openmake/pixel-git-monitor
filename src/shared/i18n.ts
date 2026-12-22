@@ -115,6 +115,7 @@ export const EN: Record<string, string> = {
   // 저장소 연결
   '데모에서는 저장소를 연결할 수 없습니다': 'Repositories cannot be connected in the demo',
   '승인자로 로그인하면 저장소를 연결·해제할 수 있습니다': 'Log in as an approver to connect or remove repositories',
+  '이 주소는 허용된 Host가 아니라 저장소를 바꿀 수 없습니다': 'This address is not an allowed host, so repositories cannot be changed here',
   '저장소 연결은 모니터 서버 컴퓨터(localhost)에서 열었을 때만 할 수 있습니다': 'Repositories can only be connected when this page is opened on the monitor machine (localhost)',
   '저장소는 {max}개까지 연결할 수 있습니다': 'Up to {max} repositories can be connected',
   '공개 저장소는 바로, 비공개 저장소는 읽기 권한이 있는 토큰이 있어야 연결됩니다': 'Public repositories connect right away; private ones need a token with read access',
@@ -297,6 +298,8 @@ const SERVER_PATTERNS: [RegExp, (...m: string[]) => string][] = [
   [/^(.+)에 설치된 SHA가 관측되지 않았습니다$/, (e) => `No installed SHA has been observed on ${e}`],
   [/^(.+) 관측이 끊겼습니다\. 에이전트를 확인하세요$/, (e) => `Observation of ${e} is lost. Check the agent`],
   [/^PR 조회 실패: (.+)$/, (s) => `Failed to fetch PRs: ${s}`],
+  // 저장소에 없는 단계 (repoSettings.skipStages): 'Staging 없음', '검증 없음'
+  [/^(.+) 없음$/, () => 'None'],
   [/^CI 확인 불가 \((.+)\)$/, (d) => `CI unverifiable (${trServer(d, 'en')})`],
   [/^GitHub API 속도 제한 백오프 중 \((.+)까지 재동기화를 미룹니다\)$/, (u) => `GitHub API rate limit backoff in effect (resync deferred until ${u})`],
   [/^GitHub API 속도 제한\(403\): (.+)분 백오프 뒤 다음 주기에 재시도합니다$/, (n) => `GitHub API rate limit (403): retrying next cycle after a ${n}-minute backoff`],

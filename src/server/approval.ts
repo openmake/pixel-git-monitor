@@ -137,8 +137,11 @@ export function createApprovalDesk(deps: ApprovalDeps): ApprovalDesk {
 
   const router = express.Router()
   router.use(express.json({ limit: '4kb' }))
-  router.use((_req, res, next) => {
-    if (!config.approval.enabled) return void res.status(404).json({ error: '수동 승인이 꺼져 있음 (자동 검증 사용 중)' })
+  // 수동 승인이 꺼져 있어도 승인자 계정이 있으면 로그인·로그아웃은 연다.
+  // 로그인은 저장소 연결·해제(외부에서 열린 모니터)에도 쓰이기 때문이다. 승인(/decide)·상태 조회만 막는다.
+  router.use((req, res, next) => {
+    const sessionPath = req.method === 'POST' && (req.path === '/login' || req.path === '/logout')
+    if (!config.approval.enabled && !(sessionPath && config.approval.approvers.length > 0)) return void res.status(404).json({ error: '수동 승인이 꺼져 있음 (자동 검증 사용 중)' })
     next()
   })
 

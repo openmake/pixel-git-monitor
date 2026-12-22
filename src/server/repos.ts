@@ -84,7 +84,8 @@ export interface ReposDeps {
 export function createReposRouter(deps: ReposDeps): express.Router {
   const { config, store, desk } = deps
   const isLocal = deps.isLocal ?? isLoopback
-  const loginMode = () => config.approval.enabled && config.approval.approvers.length > 0
+  // 승인자 계정이 있으면 (수동 승인이 꺼져 있어도) 로그인한 승인자가 바꾼다
+  const loginMode = () => config.approval.approvers.length > 0
   const mode = (): ReposResponse['mode'] => (!deps.reader ? 'demo' : loginMode() ? 'login' : 'local')
 
   /** 목록을 바꿀 수 있는지. 안 되면 [상태 코드, 이유] */
@@ -107,8 +108,9 @@ export function createReposRouter(deps: ReposDeps): express.Router {
   router.get('/', (req, res) => {
     const m = mode()
     // 조회 요청에는 Origin이 없으니, 바꿀 수 있는지는 Origin을 뺀 조건(Host + 로그인/로컬)으로 알려 준다
-    const canEdit = m !== 'demo' && desk.hostAllowed(req) && (m === 'login' ? !!desk.status(req).session : isLocal(req))
-    const body: ReposResponse = { repos: [...config.repos], max: MAX_REPOS, mode: m, canEdit }
+    const session = m === 'login' ? desk.status(req).session : null
+    const canEdit = m !== 'demo' && desk.hostAllowed(req) && (m === 'login' ? !!session : isLocal(req))
+    const body: ReposResponse = { repos: [...config.repos], max: MAX_REPOS, mode: m, canEdit, session }
     res.json(body)
   })
 
