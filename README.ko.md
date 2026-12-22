@@ -165,6 +165,45 @@ npm run agent -- /etc/pixel-agent.json
 ssh <host> 'launchctl print gui/$(id -u)/com.example.pixel-agent | grep -E "state|pid"'
 ```
 
+### 환경 관측에 저장소 추가하기
+
+화면에서 저장소를 연결하면 PR과 CI는 바로 보이지만, **환경 관측** 칸에는 나오지 않습니다. 이 칸은 각 장비에 실제로 설치된 커밋을 보여 주는 곳이라, 그 장비의 에이전트가 보고해야 합니다. 에이전트를 새로 설치할 필요 없이, 이미 도는 에이전트의 `targets`에 저장소를 추가하면 됩니다.
+
+1. 폴더가 있는 장비에서 에이전트 설정 파일의 `targets`에 한 줄을 더합니다. `gitDir`는 그 장비의 저장소 폴더입니다.
+
+   ```json
+   {
+     "monitorUrl": "http://monitor.example.com:4820",
+     "env": "local",
+     "keyId": "local-agent",
+     "secretEnv": "PIXEL_AGENT_SECRET_LOCAL",
+     "intervalSeconds": 60,
+     "targets": [
+       { "repo": "example-org/example-app", "gitDir": "~/deploy/local/example-app" },
+       { "repo": "example-org/example-tool", "gitDir": "~/work/example-tool" }
+     ]
+   }
+   ```
+
+2. 에이전트를 재시작하고 로그에 `ok 202`가 나오는지 봅니다.
+
+   ```bash
+   launchctl kickstart -k gui/$(id -u)/com.example.pixel-agent
+   tail -3 ~/Library/Logs/pixel-agent.log   # [agent local] example-org/example-tool ok 202 1a2b3c4
+   ```
+
+알아 둘 점:
+- 저장소를 화면에서 먼저 연결하세요. 연결하지 않은 저장소의 보고는 `감시 대상이 아닌 저장소`로 거부되고 서명 거부 건수에 들어갑니다.
+- 보고하는 것은 그 폴더의 현재 커밋(`HEAD`)입니다. 커밋하지 않은 변경이나 다른 worktree의 작업은 나오지 않습니다.
+- 개발(`dev`) 환경은 보고를 받은 적이 있을 때만 보입니다.
+- staging·운영이 없는 저장소는 모니터 설정에서 그 단계를 빼세요. 빼지 않으면 `관측 없음`과 `확인 불가`로 남습니다.
+
+  ```json
+  "repoSettings": {
+    "example-org/example-tool": { "skipStages": ["staging", "verify", "production"] }
+  }
+  ```
+
 ## 검증
 
 기본 설정에서 검증 단계는 **자동**으로 진행합니다. 승인 데스크도, 누를 버튼도 없습니다. PR의 병합 커밋이 staging 설치에 포함된 것이 서명된 관측으로 확인되면 검증을 통과하고 운영 배포를 기다립니다.

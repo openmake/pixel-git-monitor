@@ -165,6 +165,45 @@ Registered with launchd on each server (e.g. `com.example.pixel-agent`), the age
 ssh <host> 'launchctl print gui/$(id -u)/com.example.pixel-agent | grep -E "state|pid"'
 ```
 
+### Adding a repository to the environment panel
+
+Connecting a repository on screen shows its PRs and CI right away, but not in the **Environments** panel. That panel shows the commit actually installed on each machine, so an agent on that machine has to report it. You do not need another agent: add the repository to the `targets` of the one already running.
+
+1. On the machine that has the folder, add a line to `targets` in the agent's config file. `gitDir` is the repository folder on that machine.
+
+   ```json
+   {
+     "monitorUrl": "http://monitor.example.com:4820",
+     "env": "local",
+     "keyId": "local-agent",
+     "secretEnv": "PIXEL_AGENT_SECRET_LOCAL",
+     "intervalSeconds": 60,
+     "targets": [
+       { "repo": "example-org/example-app", "gitDir": "~/deploy/local/example-app" },
+       { "repo": "example-org/example-tool", "gitDir": "~/work/example-tool" }
+     ]
+   }
+   ```
+
+2. Restart the agent and check that the log says `ok 202`.
+
+   ```bash
+   launchctl kickstart -k gui/$(id -u)/com.example.pixel-agent
+   tail -3 ~/Library/Logs/pixel-agent.log   # [agent local] example-org/example-tool ok 202 1a2b3c4
+   ```
+
+Good to know:
+- Connect the repository on screen first. Reports for a repository that is not connected are rejected and counted as rejected signatures.
+- The agent reports the folder's current commit (`HEAD`). Uncommitted changes and work in other worktrees do not appear.
+- The `dev` environment is shown only once it has reported.
+- If a repository has no staging or production, skip those stages in the monitor config. Otherwise they stay `Not observed` and `Unknown`.
+
+  ```json
+  "repoSettings": {
+    "example-org/example-tool": { "skipStages": ["staging", "verify", "production"] }
+  }
+  ```
+
 ## Verification
 
 By default the verification stage runs **automatically**: there is no approval desk and nothing to press. A PR passes verification once a signed observation confirms that the staging install contains its merge commit, and then waits for production.
