@@ -50,10 +50,10 @@ export const EN: Record<string, string> = {
   'PR 흐름': 'PR flow',
 
   // 지금 볼 곳
-  '✕ 실패 {n}건 · #{num} {title}': '✕ Failed: {n} · #{num} {title}',
+  '✕ 실패 {n}건 · {repo} #{num} {title}': '✕ Failed: {n} · {repo} #{num} {title}',
   '… 승인 대기 · {env} {sha}': '… Awaiting approval · {env} {sha}',
   ' (PR {n}건)': ' (PRs: {n})',
-  '? 확인 불가 {n}건 · #{num}': '? Unknown: {n} · #{num}',
+  '? 확인 불가 {n}건 · {repo} #{num}': '? Unknown: {n} · {repo} #{num}',
   '관측 끊김 · {envs}': 'Observation lost · {envs}',
   '✕ 서명 거부 {n}건 (최근 10분)': '✕ Rejected signatures: {n} (last 10 min)',
   '✕ GitHub 수집 실패': '✕ GitHub sync failed',

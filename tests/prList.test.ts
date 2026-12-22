@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { splitPrListRows } from '../src/shared/prList'
+import { repoLabel, splitPrListRows } from '../src/shared/prList'
 import type { MatrixRow, Overall } from '../src/shared/types'
 
 const row = (number: number, open: boolean, overall: Overall): MatrixRow => ({
@@ -60,5 +60,13 @@ describe('splitPrListRows', () => {
     const rows = [row(5, true, 'fail'), row(3, true, 'wait'), row(9, false, 'run')]
     const view = splitPrListRows(rows, { showMerged: true, showDone: false })
     expect(view.shown.map((r) => r.number)).toEqual([5, 3, 9])
+  })
+})
+
+describe('저장소 이름표', () => {
+  it('짧은 이름을 쓰고, 이름이 겹칠 때만 소유자를 붙인다', () => {
+    expect(repoLabel('acme/web', ['acme/web', 'acme/api'])).toBe('web')
+    expect(repoLabel('acme/web', ['acme/web', 'other/Web'])).toBe('acme/web')
+    expect(repoLabel('acme/web', [])).toBe('web')
   })
 })

@@ -229,7 +229,7 @@ npm run build && npm start
 ## Tests
 
 ```bash
-npm test          # 161 tests: verdict engine · automatic verification · signature verification · webhook · observation agent · manual approval · repository connection · translations
+npm test          # 163 tests: verdict engine · automatic verification · signature verification · webhook · observation agent · manual approval · repository connection · translations
 npm run typecheck
 ```
 

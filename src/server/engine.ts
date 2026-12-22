@@ -274,7 +274,10 @@ export function resolveEnvironments(facts: Facts, config: MonitorConfig, now: st
   const limitMs = config.freshness.observationMinutes * 60_000
   const out: ResolvedEnv[] = []
   for (const repo of config.repos) {
+    const skip = new Set<string>(repoSettingsOf(config, repo).skipStages ?? [])
     for (const env of config.environments) {
+      // 이 저장소에 없는 배포 단계는 '관측 끊김'이 아니라 아예 없는 환경이다
+      if (skip.has(env.role)) continue
       const obs = facts.observations.get(envKey(env.key, repo))
       const dep = facts.deployments.get(envKey(env.key, repo))
       const obsFresh = !!obs && Date.parse(now) - Date.parse(obs.at) <= limitMs

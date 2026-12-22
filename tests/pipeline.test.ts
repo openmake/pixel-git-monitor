@@ -171,6 +171,15 @@ describe('저장소별 설정 (repoSettings)', () => {
     expect(open.station).toBe('production')
   })
 
+  it('없는 배포 단계의 환경은 관측 목록에 넣지 않는다', () => {
+    const envs = (repoSettings?: MonitorConfig['repoSettings']) => {
+      const config = testConfig(repoSettings ? { repoSettings } : {})
+      return evaluate({ facts: buildFacts([], config), config, now: NOW }).environments.map((e) => e.env)
+    }
+    expect(envs()).toEqual(['local', 'staging', 'production'])
+    expect(envs(localOnly)).toEqual(['local'])
+  })
+
   it('저장소별 필수 체크 이름을 쓴다', () => {
     const row = line({ repoSettings: { [REPO]: { checks: ['other'] } }, approvalOn: false })
     expect(statusOf(row).ci).toBe('wait')

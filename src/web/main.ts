@@ -1,7 +1,7 @@
 import type { ApprovalStatus, CollectionStatus, EnvStatus, MatrixResponse, MatrixRow, MetaResponse, Overall, ReposResponse, SecurityStatus } from '../shared/types'
 import { createScene, H, stageCenterX, W, type PersonInfo, type Scene } from './factory'
 import { detectLang, getLang, overallName, setLang, stageName, t, trServer, type Lang } from '../shared/i18n'
-import { splitPrListRows } from '../shared/prList'
+import { repoLabel, splitPrListRows } from '../shared/prList'
 
 // ---- 화면 언어 (영어·한국어) ----
 const LANG_KEY = 'px-lang'
@@ -59,6 +59,9 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
 function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
 }
+
+/** 저장소 이름표에 쓸 짧은 이름 */
+const repoName = (repo: string) => repoLabel(repo, latest?.collection.map((c) => c.repo) ?? [])
 
 const short = (sha: string | null | undefined) => (sha ? sha.slice(0, 7) : '—')
 const ageSec = (iso: string | null) => (iso ? Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000)) : Infinity)
@@ -119,7 +122,7 @@ function logicalPoint(ev: MouseEvent): { x: number; y: number } {
 
 function showTooltip(ev: MouseEvent, row: MatrixRow, pinned: boolean) {
   const cell = row.cells.find((c) => c.stage === row.station)
-  tooltip.innerHTML = `<b>#${row.number}</b> ${esc(row.title)}<br><span class="dim">@${esc(row.author)}</span> · ${esc(cell ? trServer(cell.text) : overallName(row.overall, row.overallText))}`
+  tooltip.innerHTML = `<b>${esc(repoName(row.repo))} #${row.number}</b> ${esc(row.title)}<br><span class="dim">@${esc(row.author)}</span> · ${esc(cell ? trServer(cell.text) : overallName(row.overall, row.overallText))}`
     + (pinned && row.url ? `<br><a href="${esc(row.url)}" target="_blank" rel="noopener">${t('GitHub에서 열기 →')}</a>` : '')
   tooltip.classList.toggle('pinned', pinned)
   const fr = floor.getBoundingClientRect()
@@ -177,18 +180,18 @@ const prRowId = (row: MatrixRow) => `pr-${row.repo.replace(/[^A-Za-z0-9_-]/g, '-
 function attentionItems(d: MatrixResponse): Attention[] {
   const items: Attention[] = []
   const fails = d.rows.filter((r) => r.overall === 'fail')
-  if (fails.length) items.push({ cls: 'fail', text: t('✕ 실패 {n}건 · #{num} {title}', { n: fails.length, num: fails[0]!.number, title: fails[0]!.title }), href: `#${prRowId(fails[0]!)}` })
+  if (fails.length) items.push({ cls: 'fail', text: t('✕ 실패 {n}건 · {repo} #{num} {title}', { n: fails.length, repo: repoName(fails[0]!.repo), num: fails[0]!.number, title: fails[0]!.title }), href: `#${prRowId(fails[0]!)}` })
 
   const verifying = d.rows.filter((r) => r.station === 'verify')
   const a = d.approval
   if (a.enabled && a.target && !a.decided) items.push({ cls: 'wait', text: t('… 승인 대기 · {env} {sha}', { env: a.env, sha: short(a.target.sha) }) + (verifying.length ? t(' (PR {n}건)', { n: verifying.length }) : ''), href: '#approvalPanel' })
 
   const unknown = d.rows.filter((r) => r.overall === 'unknown')
-  if (unknown.length) items.push({ cls: 'unknown', text: t('? 확인 불가 {n}건 · #{num}', { n: unknown.length, num: unknown[0]!.number }), href: `#${prRowId(unknown[0]!)}` })
+  if (unknown.length) items.push({ cls: 'unknown', text: t('? 확인 불가 {n}건 · {repo} #{num}', { n: unknown.length, repo: repoName(unknown[0]!.repo), num: unknown[0]!.number }), href: `#${prRowId(unknown[0]!)}` })
 
   // 개발(local)은 보고를 받은 적이 있을 때만 끊김을 알린다
   const lost = d.environments.filter((e) => (e.role !== 'dev' || e.sha) && (!e.sha || !e.fresh))
-  if (lost.length) items.push({ cls: 'unknown', text: t('관측 끊김 · {envs}', { envs: lost.map((e) => e.env).join(', ') }), href: '#envPanel' })
+  if (lost.length) items.push({ cls: 'unknown', text: t('관측 끊김 · {envs}', { envs: lost.map((e) => (d.collection.length > 1 ? `${repoName(e.repo)} ${e.env}` : e.env)).join(', ') }), href: '#envPanel' })
 
   const forged = d.security.recent.filter((r) => !r.ok && ageSec(r.at) < 600)
   if (forged.length) items.push({ cls: 'fail', text: t('✕ 서명 거부 {n}건 (최근 10분)', { n: forged.length }), href: '#secPanel' })
@@ -250,7 +253,7 @@ function renderPRList(container: HTMLElement, rows: MatrixRow[]) {
     html += `<div class="pr-row overall-${row.overall}" id="${prRowId(row)}">`
     html += `<div class="pr-cell number">#${row.number}</div>`
     const title = row.url ? `<a href="${esc(row.url)}" target="_blank" rel="noopener">${esc(row.title)}</a>` : esc(row.title)
-    html += `<div class="pr-cell title-cell"><span class="title-text">${title}</span> <span class="author">@${esc(row.author)}</span>${row.automated ? ` <span class="bot">${t('봇')}</span>` : ''}<span class="overall-text ${row.overall}">${STATUS_ICON[row.overall]} ${esc(overallName(row.overall, row.overallText))}</span></div>`
+    html += `<div class="pr-cell title-cell"><span class="repo-tag" title="${esc(row.repo)}">${esc(repoName(row.repo))}</span> <span class="title-text">${title}</span> <span class="author">@${esc(row.author)}</span>${row.automated ? ` <span class="bot">${t('봇')}</span>` : ''}<span class="overall-text ${row.overall}">${STATUS_ICON[row.overall]} ${esc(overallName(row.overall, row.overallText))}</span></div>`
     for (const cell of row.cells) {
       const here = cell.stage === row.station ? ' here' : ''
       html += `<div class="stage-cell ${cell.status}${here}" title="${esc(trServer(cell.text))}${cell.sha ? ` · ${short(cell.sha)}` : ''}">`
@@ -315,7 +318,7 @@ function renderEnvironments(container: HTMLElement, envs: EnvStatus[]) {
     const state = !e.sha ? 'unknown' : e.fresh ? 'pass' : 'fail'
     const src = e.source === 'agent' ? t('서명 관측') : e.source === 'github' ? t('GitHub 기록') : t('근거 없음')
     return `<div class="env-row ${state}">
-      <span class="env-name">${esc(e.env)}</span>
+      <span class="env-name">${esc(e.env)}${new Set(envs.map((x) => x.repo)).size > 1 ? ` <span class="repo-tag" title="${esc(e.repo)}">${esc(repoName(e.repo))}</span>` : ''}</span>
       <code>${short(e.sha)}</code>
       <span class="dim" title="${esc(e.keyId ? t('키: {key}', { key: e.keyId }) : src)}">${src}</span>
       <span class="env-when">${e.sha ? (e.fresh ? ago(e.observedAt) : t('끊김 · {ago}', { ago: ago(e.observedAt) })) : t('관측 없음')}</span>

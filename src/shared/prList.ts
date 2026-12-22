@@ -31,3 +31,10 @@ export function splitPrListRows(
   ]
   return { shown, openTotal: open.length, mergedTotal: merged.length, doneTotal: done.length }
 }
+
+/** 화면에 쓸 짧은 저장소 이름. 소유자만 다른 같은 이름이 있으면 owner/repo로 구분한다 */
+export function repoLabel(repo: string, all: readonly string[]): string {
+  const name = (r: string) => r.slice(r.indexOf('/') + 1)
+  const clash = all.some((r) => r !== repo && name(r).toLowerCase() === name(repo).toLowerCase())
+  return clash ? repo : name(repo)
+}
