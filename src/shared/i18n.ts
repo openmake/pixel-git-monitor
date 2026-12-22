@@ -219,6 +219,8 @@ const SERVER_EXACT: Record<string, string> = {
   'CI 실패': 'CI failed',
   'CI 실행 중': 'CI running',
   'CI 대기': 'CI pending',
+  '러너 대기 중': 'Waiting for runner',
+  'CI 취소됨': 'CI cancelled',
   'CI 확인 불가': 'CI unverifiable',
   '결론 없음': 'No conclusion',
   '병합 대기': 'To merge',

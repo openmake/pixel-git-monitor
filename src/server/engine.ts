@@ -233,8 +233,10 @@ export function includesCommit(commits: CommitOrder, repo: string, installed: st
  * 그 밖의 완료 결론(stale, 결론 null 등)은 fail도 wait도 아닌 별도
  * unknown 상태 + 결론 표시로 구분한다. 어느 결론을 어떻게 처리했는지는
  * 테스트에 명시한다.
+ * cancelled도 unknown이다: 사람이 멈췄거나, 러너를 배정받지 못했거나, 제한 시간을 넘긴
+ * 것이라 코드가 통과했는지 실패했는지 알 수 없다. 다시 실행해야 결과가 나온다.
  */
-function evaluateCI(pr: PRFact, config: MonitorConfig): { status: CellStatus; detail?: string } {
+function evaluateCI(pr: PRFact, config: MonitorConfig): { status: CellStatus; detail?: string; text?: string } {
   const requiredChecks = checksFor(config, pr.repo)
   if (!pr.checks.length) return { status: 'wait' }
 
@@ -248,21 +250,28 @@ function evaluateCI(pr: PRFact, config: MonitorConfig): { status: CellStatus; de
   let allPass = true
   let anyFail = false
   let anyRunning = false
+  let anyQueued = false
+  let anyCancelled = false
   let unknownConclusion: string | null = null
 
   for (const name of requiredChecks) {
     const c = latest.get(name)
     if (!c) { allPass = false; continue }
+    if (c.status === 'queued') { anyQueued = true; allPass = false; continue }
     if (c.status !== 'completed') { anyRunning = true; allPass = false; continue }
     if (c.conclusion === 'success' || c.conclusion === 'skipped' || c.conclusion === 'neutral') continue
-    if (c.conclusion === 'failure' || c.conclusion === 'cancelled' || c.conclusion === 'timed_out'
+    if (c.conclusion === 'cancelled') { anyCancelled = true; allPass = false; continue }
+    if (c.conclusion === 'failure' || c.conclusion === 'timed_out'
       || c.conclusion === 'action_required' || c.conclusion === 'startup_failure') { anyFail = true; allPass = false }
     else { allPass = false; unknownConclusion ??= c.conclusion ?? '결론 없음' }
   }
 
   if (anyFail) return { status: 'fail' }
   if (anyRunning) return { status: 'run' }
+  // 도는 체크 없이 큐에만 있으면 실행 중이 아니라 러너 배정을 기다리는 것이다
+  if (anyQueued) return { status: 'wait', text: '러너 대기 중' }
   if (allPass) return { status: 'pass' }
+  if (anyCancelled) return { status: 'unknown', text: 'CI 취소됨' }
   if (unknownConclusion) return { status: 'unknown', detail: unknownConclusion }
   return { status: 'wait' }
 }
@@ -375,7 +384,8 @@ export function evaluate(opts: { facts: Facts; config: MonitorConfig; now: strin
     const ci: Cell = {
       stage: 'ci',
       status: ciStatus.status,
-      text: ciStatus.status === 'pass' ? 'CI 통과'
+      text: ciStatus.text ? ciStatus.text
+        : ciStatus.status === 'pass' ? 'CI 통과'
         : ciStatus.status === 'fail' ? 'CI 실패'
         : ciStatus.status === 'run' ? 'CI 실행 중'
         : ciStatus.status === 'unknown' ? (ciStatus.detail ? `CI 확인 불가 (${ciStatus.detail})` : 'CI 확인 불가')

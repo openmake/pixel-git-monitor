@@ -120,6 +120,7 @@ Manual approval (optional)    ─┘
 | Verification | signed staging observation (or, if enabled, approval record) | **Automatic** (default): the staging install containing the PR is confirmed. **Manual** (`approval.enabled`): an approver OK'd a staging commit that contains the PR |
 | Production | observation agent (or GitHub deployment records if the observation is stale or no agent is configured) | The installed commit contains the PR's merge commit |
 
+- When no check is running and one is only waiting to be picked up, CI shows **Waiting for runner** (waiting). A cancelled check shows **CI cancelled** (unknown): it can also mean no runner was available or the time limit was hit, so it does not count as a failure. A re-run replaces it.
 - "Contains" is decided from the order of the default branch's collected commit history. Each collection takes the latest 100 commits, and the collected snapshots are combined, so the history reaches back up to the 90-day retention instead of a single 100-commit window. A merge commit found in no collected snapshot cannot be verified, so the stage becomes unknown instead of passing.
 - If an observation is older than `freshness.observationMinutes`, that stage falls back to the GitHub deployment record when one exists (shown with source `github`); only when there is no deployment record does it become **unknown** (observation lost).
 - GitHub deployment records are different: they are events, not heartbeats, and are used when no observation agent is configured for that environment, or when the latest observation is older than the freshness limit (stale). A successful deployment stays as the installed evidence until a newer deployment replaces it.
@@ -268,7 +269,7 @@ npm run build && npm start
 ## Tests
 
 ```bash
-npm test          # 163 tests: verdict engine · automatic verification · signature verification · webhook · observation agent · manual approval · repository connection · translations
+npm test          # 166 tests: verdict engine · automatic verification · signature verification · webhook · observation agent · manual approval · repository connection · translations
 npm run typecheck
 ```
 

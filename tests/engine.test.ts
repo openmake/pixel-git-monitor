@@ -784,7 +784,7 @@ describe('C7: 미분류 CI 완료 결론 처리', () => {
     { conclusion: 'action_required', status: 'fail', text: 'CI 실패' },
     { conclusion: 'startup_failure', status: 'fail', text: 'CI 실패' },
     { conclusion: 'failure', status: 'fail', text: 'CI 실패' },
-    { conclusion: 'cancelled', status: 'fail', text: 'CI 실패' },
+    { conclusion: 'cancelled', status: 'unknown', text: 'CI 취소됨' },
     { conclusion: 'stale', status: 'unknown', text: 'CI 확인 불가 (stale)' },
     { conclusion: null, status: 'unknown', text: 'CI 확인 불가 (결론 없음)' },
     { conclusion: 'success', status: 'pass', text: 'CI 통과' },

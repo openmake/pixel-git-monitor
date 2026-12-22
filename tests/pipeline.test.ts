@@ -186,3 +186,35 @@ describe('저장소별 설정 (repoSettings)', () => {
     expect(statusOf(line({ repoSettings: { [REPO]: { checks: ['ci'] } }, approvalOn: false })).ci).toBe('pass')
   })
 })
+
+describe('CI 러너 대기와 취소', () => {
+  /** 체크를 [이름, status, conclusion] 순서대로 받아 CI 칸을 돌려준다 */
+  const ci = (...checks: [string, string, string | null][]) => {
+    const config = testConfig({ repoSettings: { [REPO]: { checks: ['mac', 'win'] } } })
+    const store = openStore(':memory:')
+    const ev = (type: string, payload: unknown, at = T) => store.insertEvent({ source: 'resync', dedupKey: `${type}:${Math.random()}`, type, actor: null, repo: REPO, occurredAt: at, receivedAt: T, payload: JSON.stringify(payload) })
+    ev('pull_request', { number: 1, title: 'PR', user: { login: 'u' }, head: { ref: 'x', sha: sha('9') }, state: 'open', merged_at: null, merge_commit_sha: null, updated_at: T })
+    checks.forEach(([name, status, conclusion], i) => ev('check_run', { id: i, name, status, conclusion, pr_number: 1, pr_sha: sha('9') }, `2026-11-28T00:08:${String(10 + i)}.000Z`))
+    const row = evaluate({ facts: buildFacts(store.listEvents(), config), config, now: NOW }).rows[0]!
+    const cell = row.cells.find((c) => c.stage === 'ci')!
+    return [cell.status, cell.text, row.overall]
+  }
+
+  it('큐에만 있으면 러너 대기 중, 하나라도 돌면 실행 중이다', () => {
+    expect(ci(['win', 'completed', 'success'], ['mac', 'queued', null])).toEqual(['wait', '러너 대기 중', 'wait'])
+    expect(ci(['win', 'in_progress', null], ['mac', 'queued', null])).toEqual(['run', 'CI 실행 중', 'run'])
+  })
+
+  it('취소는 실패로 세지 않지만, 진짜 실패를 가리지도 않는다', () => {
+    expect(ci(['win', 'completed', 'success'], ['mac', 'completed', 'cancelled'])).toEqual(['unknown', 'CI 취소됨', 'unknown'])
+    expect(ci(['win', 'completed', 'failure'], ['mac', 'completed', 'cancelled'])[1]).toBe('CI 실패')
+    expect(ci(['win', 'completed', 'failure'], ['mac', 'queued', null])[1]).toBe('CI 실패')
+  })
+
+  it('취소된 체크를 다시 실행하면 새 상태를 따른다', () => {
+    const base: [string, string, string | null][] = [['win', 'completed', 'success'], ['mac', 'completed', 'cancelled'], ['mac', 'queued', null]]
+    expect(ci(...base)[1]).toBe('러너 대기 중')
+    expect(ci(...base, ['mac', 'in_progress', null])[1]).toBe('CI 실행 중')
+    expect(ci(...base, ['mac', 'completed', 'success'])[1]).toBe('CI 통과')
+  })
+})
