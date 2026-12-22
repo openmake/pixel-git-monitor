@@ -221,6 +221,7 @@ npm run build && npm start
 | `agents[]` | Observation keys: `keyId`, the `env` it may report, secret environment variable `secretEnv` |
 | `repoSettings` | (Optional) Per-repository settings keyed by `owner/repo`. `checks`: required CI checks for that repository (default `github.checks`); `skipStages`: stages it does not have (`staging`, `verify`, `production`). Skipping `staging` also makes `verify` not applicable |
 | `approval` | Manual approval: `enabled` (default `false` = automatic verification), the `env` to approve, `approvers[]`, `allowedHosts` |
+| `access.requireLogin` | When `true`, only logged-in approvers can see the page data and read API (`/api/*`) (default `false`). Needs an account in `approval.approvers`; manual approval can stay off. `/ingest` (signature-checked) and `/api/health` stay open |
 | `freshness` | Observation freshness (minutes), signature timestamp tolerance (seconds) |
 | `collection` | Resync interval (minutes), PRs per repository |
 | `ui.refreshSeconds` | Screen refresh interval (seconds) |
@@ -228,7 +229,7 @@ npm run build && npm start
 ## Tests
 
 ```bash
-npm test          # 155 tests: verdict engine · automatic verification · signature verification · webhook · observation agent · manual approval · repository connection · translations
+npm test          # 161 tests: verdict engine · automatic verification · signature verification · webhook · observation agent · manual approval · repository connection · translations
 npm run typecheck
 ```
 

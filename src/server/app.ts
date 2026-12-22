@@ -98,6 +98,13 @@ export function createApp(opts: AppOptions): express.Express {
     next()
   })
 
+  // 조회에도 로그인이 필요하면, 아래 세 경로 말고는 모두 막는다 (새 경로를 더해도 기본이 막힘)
+  const openPaths = new Set(['GET /health', 'POST /approval/login', 'POST /approval/logout'])
+  api.use((req, res, next) => {
+    if (!config.access?.requireLogin || openPaths.has(`${req.method} ${req.path}`) || desk.loggedIn(req)) return next()
+    res.status(401).json({ error: '로그인이 필요합니다', loginRequired: true })
+  })
+
   api.get('/health', (_req, res) => {
     res.json({ ok: true, generatedAt: now().toISOString() })
   })

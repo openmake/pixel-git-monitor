@@ -102,6 +102,7 @@ export const EN: Record<string, string> = {
   '✕ 반려': '✕ Rejected',
   '… 이 커밋은 아직 승인되지 않았습니다': '… This commit has not been approved yet',
   '승인자 이름': 'Approver name',
+  '로그인하면 모니터를 볼 수 있습니다': 'Log in to view the monitor',
   '비밀번호': 'Password',
   '로그인': 'Log in',
   '직접 써 봤고 OK': 'Tried it — OK',

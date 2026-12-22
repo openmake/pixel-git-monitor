@@ -34,6 +34,9 @@ applyStaticText()
 let meta: MetaResponse | null = null
 let latest: MatrixResponse | null = null
 
+/** 조회에도 로그인이 필요한데 세션이 없을 때 (access.requireLogin) */
+class LoginRequired extends Error {}
+
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   // 서버가 멈춰도 요청이 영원히 안 끝나지 않게 10초 타임아웃을 둔다 (U2).
   // 타임아웃되면 fetch가 거부돼 호출부의 catch → finally로 busy가 해제된다.
@@ -42,6 +45,7 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   try {
     const res = await fetch(url, { credentials: 'same-origin', ...init, signal: controller.signal })
     const body = await res.json().catch(() => ({}))
+    if (res.status === 401 && (body as { loginRequired?: boolean }).loginRequired) throw new LoginRequired()
     if (!res.ok) throw new Error(trServer((body as { error?: string }).error ?? `${url}: ${res.status}`))
     return body as T
   } catch (err) {
@@ -584,10 +588,46 @@ function renderSummary(el: HTMLElement, d: MatrixResponse, items: Attention[]) {
 
 // ---- 메인 루프 ----
 
+/** 데이터 대신 로그인 폼만 보여 준다. 로그인하면 새로 읽어 들인다 */
+function showLoginGate() {
+  document.getElementById('main')!.hidden = true
+  for (const id of ['lastSync', 'prCount']) document.getElementById(id)!.hidden = true
+  document.getElementById('loginGate')!.hidden = false
+  document.getElementById('gateBody')!.innerHTML = `<form class="approval-login" id="gateForm">
+      <input name="name" autocomplete="username" placeholder="${t('승인자 이름')}" required aria-label="${t('승인자 이름')}">
+      <input name="password" type="password" autocomplete="current-password" placeholder="${t('비밀번호')}" required aria-label="${t('비밀번호')}">
+      <button type="submit">${t('로그인')}</button>
+    </form>
+    <div class="dim hint">${t('로그인하면 모니터를 볼 수 있습니다')}</div>
+    <div class="approval-msg bad" id="gateMsg" role="alert"></div>`
+  const form = document.getElementById('gateForm') as HTMLFormElement
+  form.querySelector('input')!.focus()
+  let busy = false
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault()
+    if (busy) return
+    busy = true
+    const f = new FormData(form)
+    try {
+      await fetchJson('/api/approval/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: f.get('name'), password: f.get('password') }),
+      })
+      location.reload()
+    } catch (err) {
+      document.getElementById('gateMsg')!.textContent = err instanceof Error ? err.message : String(err)
+    } finally {
+      busy = false
+    }
+  })
+}
+
 async function init() {
   try {
     meta = await fetchJson<MetaResponse>('/api/meta')
   } catch (err) {
+    if (err instanceof LoginRequired) return showLoginGate()
     // 서버가 잠깐 안 뜨면 첫 /api/meta 호출이 던져서 화면이 빈 채로 멈춘다.
     // 이 경우 setInterval도 안 걸리므로, 상태를 보여 주고 5초 뒤 다시 시도한다.
     console.error('초기 로딩 실패:', err)
@@ -656,6 +696,8 @@ async function refresh() {
     const countEl = document.getElementById('prCount')
     if (countEl) countEl.textContent = t('PR {n}개', { n: data.rows.length })
   } catch (err) {
+    // 세션이 끝났거나 로그아웃했다: 새로 읽어 들여 남은 데이터를 지우고 로그인 폼을 띄운다
+    if (err instanceof LoginRequired) return location.reload()
     console.error('갱신 실패:', err)
     const syncEl = document.getElementById('lastSync')
     if (syncEl) { syncEl.textContent = t('서버 연결 끊김'); syncEl.classList.add('bad') }

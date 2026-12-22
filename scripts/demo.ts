@@ -27,6 +27,7 @@ const configuredHosts = config.approval.allowedHosts ?? []
 const allowedHosts = [...new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`, ...configuredHosts, ...EXTRA_HOSTS])]
 // 검증은 자동 — 승인 데스크를 쓰지 않는다
 config.approval = { enabled: false, env: 'staging', approvers: [], allowedHosts }
+config.access = { requireLogin: false } // 데모에는 계정이 없다
 const prodEnv = config.environments.find((e) => e.role === 'production')!.key
 // 데모 전용 비밀값 — 서버와 에이전트가 같은 값을 쓴다
 const secrets: Record<string, string> = {}

@@ -19,7 +19,13 @@
       </div>
     </header>
 
-    <main>
+    <!-- 조회에도 로그인이 필요할 때 (access.requireLogin) -->
+    <section class="panel login-gate" id="loginGate" aria-labelledby="gateTitle" hidden>
+      <h2 class="panel-title" id="gateTitle" data-i18n="로그인">로그인</h2>
+      <div id="gateBody"></div>
+    </section>
+
+    <main id="main">
       <!-- 주의 필요: 지금 사람이 손댈 곳 -->
       <nav class="attention" id="attention" aria-label="지금 볼 곳" data-i18n-label="지금 볼 곳"></nav>
       <p class="sr-only" id="srSummary" aria-live="polite"></p>

@@ -12,13 +12,13 @@ const config = loadConfig()
 const store = openStore(defaultDataDir())
 // 화면에서 연결한 저장소 목록(DB)이 있으면 설정 파일 대신 쓴다
 initRepos(config, store)
-// 기본은 이 컴퓨터(127.0.0.1)에서만 듣는다. 읽기 API에 인증이 없어서
+// 기본은 이 컴퓨터(127.0.0.1)에서만 듣는다. 기본 설정에서는 읽기 API에 인증이 없어서
 // 0.0.0.0으로 열어 두면 같은 네트워크의 누구나 PR 목록을 볼 수 있다.
 // 다른 기기에서 보고 싶으면 HOST=0.0.0.0 으로 명시적으로 열 것.
 const port = Number(process.env['PORT'] || 4820)
 const host = process.env['HOST'] || '127.0.0.1'
-if (host !== '127.0.0.1' && host !== 'localhost') {
-  console.warn(`[pixel-monitor] 경고: ${host}:${port} 로 외부에 열려 있습니다. 읽기 API(/api/matrix 등)에 인증이 없으니 필요한 경우에만 여세요.`)
+if (host !== '127.0.0.1' && host !== 'localhost' && !config.access?.requireLogin) {
+  console.warn(`[pixel-monitor] 경고: ${host}:${port} 로 외부에 열려 있습니다. 읽기 API(/api/matrix 등)에 인증이 없으니 필요한 경우에만 여세요. 로그인을 요구하려면 access.requireLogin을 켜세요.`)
 }
 const extraHosts = (process.env['PIXEL_ALLOWED_HOSTS'] ?? '').split(',').map((h) => h.trim()).filter(Boolean)
 if (extraHosts.length) {

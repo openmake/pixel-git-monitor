@@ -221,6 +221,7 @@ npm run build && npm start
 | `agents[]` | 관측 키: `keyId`, 보고할 수 있는 `env`, 비밀값 환경변수 `secretEnv` |
 | `repoSettings` | (선택) 저장소별 설정. 키는 `owner/repo`. `checks`: 이 저장소의 필수 CI 체크(없으면 `github.checks`), `skipStages`: 이 저장소에 없는 단계(`staging`·`verify`·`production`). `staging`을 빼면 `verify`도 해당 없음이 됩니다 |
 | `approval` | 수동 승인: `enabled`(기본 `false` = 자동 검증), 승인할 `env`, `approvers[]`, `allowedHosts` |
+| `access.requireLogin` | `true`면 화면과 조회 API(`/api/*`)를 로그인한 승인자만 볼 수 있습니다(기본 `false`). `approval.approvers`에 계정이 있어야 하며, 수동 승인은 켜지 않아도 됩니다. `/ingest`(서명 검증)와 `/api/health`는 그대로 열려 있습니다 |
 | `freshness` | 관측 신선도(분), 서명 타임스탬프 허용 오차(초) |
 | `collection` | 재동기화 주기(분), 저장소당 PR 수 |
 | `ui.refreshSeconds` | 화면 갱신 주기(초) |
@@ -228,7 +229,7 @@ npm run build && npm start
 ## 테스트
 
 ```bash
-npm test          # 155개: 판정 엔진 · 자동 검증 · 서명 검증 · 웹훅 · 관측 에이전트 · 수동 승인 · 저장소 연결 · 번역
+npm test          # 161개: 판정 엔진 · 자동 검증 · 서명 검증 · 웹훅 · 관측 에이전트 · 수동 승인 · 저장소 연결 · 번역
 npm run typecheck
 ```
 

@@ -71,6 +71,8 @@ export interface ApprovalDesk {
   actorWithCsrf(req: Request): string | null
   /** Host 헤더가 허용 목록에 있는지 (Origin이 없는 조회 요청용) */
   hostAllowed(req: Request): boolean
+  /** 유효한 로그인 세션이 있는지 (조회 요청용) */
+  loggedIn(req: Request): boolean
 }
 
 export function createApprovalDesk(deps: ApprovalDeps): ApprovalDesk {
@@ -89,7 +91,8 @@ export function createApprovalDesk(deps: ApprovalDeps): ApprovalDesk {
     if (!id) return null
     const s = store.getSession(id)
     if (!s) return null
-    if (s.expiresAt <= now().getTime()) {
+    // 만료됐거나 설정에서 지운 계정의 세션은 끊는다
+    if (s.expiresAt <= now().getTime() || !config.approval.approvers.some((a) => a.name === s.actor)) {
       store.deleteSession(id)
       return null
     }
@@ -227,5 +230,5 @@ export function createApprovalDesk(deps: ApprovalDeps): ApprovalDesk {
 
   const hostAllowed = (req: Request) => allowedHosts.has(req.get('host') ?? '')
 
-  return { router, status, trusted: trustedRequest, actorWithCsrf, hostAllowed }
+  return { router, status, trusted: trustedRequest, actorWithCsrf, hostAllowed, loggedIn: (req) => sessionOf(req) !== null }
 }

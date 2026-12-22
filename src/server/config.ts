@@ -58,6 +58,8 @@ export interface MonitorConfig {
   }
   agents: AgentKeyConfig[]
   approval: ApprovalConfig
+  /** requireLogin: 화면·조회 API도 로그인한 승인자만 볼 수 있다 (기본 false). /ingest는 서명으로 따로 검증한다 */
+  access?: { requireLogin: boolean }
   freshness: { observationMinutes: number; maxClockSkewSeconds: number }
   collection: { resyncMinutes: number; pullsPerRepo: number }
   ui: { refreshSeconds: number }
@@ -139,6 +141,11 @@ export function validateConfig(raw: unknown): MonitorConfig {
     approverNames.add(p.name)
     if (!/^scrypt\$[0-9a-f]{32}\$[0-9a-f]{128}$/.test(p.passwordHash ?? '')) fail(`approval.approvers[${p.name}].passwordHash 형식 오류`)
   }
+
+  c.access ??= { requireLogin: false }
+  // 문자열 "false" 같은 값이 조용히 켜지거나 꺼지지 않게 boolean만 받는다
+  if (typeof c.access.requireLogin !== 'boolean') fail('access.requireLogin은 true 또는 false')
+  if (c.access.requireLogin && !c.approval.approvers.length) fail('access.requireLogin을 켜려면 approval.approvers에 계정이 필요합니다 (npm run approver -- <이름>)')
 
   c.freshness = { observationMinutes: c.freshness?.observationMinutes ?? 5, maxClockSkewSeconds: c.freshness?.maxClockSkewSeconds ?? 300 }
   if (!(c.freshness.observationMinutes > 0)) fail('freshness.observationMinutes 양수 필요')
