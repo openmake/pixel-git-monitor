@@ -12,7 +12,7 @@ import {
 } from './pixel/props'
 import { blit, drawText, makeCanvas, microTag, rng, shade, type Sprite } from './pixel/sprite'
 
-export const W = 512
+export const W = 573
 export const H = 288
 
 const F9 = '10px Galmuri9, monospace'
@@ -27,18 +27,18 @@ const FLOOR_Y = 56
 const PART_X = 112
 const DOOR_Y0 = 172
 const DOOR_Y1 = 214
-const DOCK_X = 434
+const DOCK_X = 495
 const colX = (i: number) => 126 + i * 61
 const MACHINE_Y = 42
 const BELT_Y = 112
 const BELT_X0 = 120
-const BELT_X1 = 452
+const BELT_X1 = 513
 const BOX_Y = 104
 const BELT_SPOT_Y = 148
 const DESK_Y = 188
 const SEAT_Y = 226
 const SLOTS = 4
-const TRUCK_X = 452
+const TRUCK_X = 513
 const TRUCK_HOME_Y = 60
 const INBOX = { x: 82, y: 96 }
 const GUARD_HOME = { x: 92, y: 214 }
@@ -47,12 +47,13 @@ const DOORWAY = { x: 116, y: 196 }
 const LOOKS: Record<StageKey | 'guard', Look> = {
   dev: { id: 'dev', skin: '#f2c79a', hair: '#4a2f23', style: 'short', shirt: '#3b5dc9', pants: '#2d3550', shoes: '#2a2433' },
   ci: { id: 'ci', skin: '#c98a5e', hair: '#1f1a24', style: 'curly', shirt: '#257179', pants: '#3a3a48', shoes: '#2a2433' },
+  merge: { id: 'merge', skin: '#e0a878', hair: '#3a2a4a', style: 'long', shirt: '#7a4fb0', pants: '#2d3550', shoes: '#2a2433' },
   staging: { id: 'staging', skin: '#f5d0b0', hair: '#c45a2c', style: 'ponytail', shirt: '#5d275d', pants: '#2d3550', shoes: '#4a3428', helmet: '#ffcd75', vest: true },
   verify: { id: 'verify', skin: '#8d5a3b', hair: '#2b2233', style: 'bun', shirt: '#b13e53', pants: '#333c57', shoes: '#2a2433' },
   production: { id: 'production', skin: '#f2c79a', hair: '#d9c27a', style: 'spiky', shirt: '#3e6e3a', pants: '#2d3550', shoes: '#4a3428', helmet: '#38b764', vest: true },
   guard: { id: 'guard', skin: '#e0a878', hair: '#2b2233', style: 'short', shirt: '#264b8a', pants: '#1b2a55', shoes: '#14111f', cap: '#1b2a55' },
 }
-const TOOLS: Record<StageKey, Parameters<typeof tool>[0]> = { dev: 'hammer', ci: 'magnifier', staging: 'wrench', verify: 'stamp', production: 'scanner' }
+const TOOLS: Record<StageKey, Parameters<typeof tool>[0]> = { dev: 'hammer', ci: 'magnifier', merge: 'fork', staging: 'wrench', verify: 'stamp', production: 'scanner' }
 /** 번호표 색 [배경, 글자] — 범례 색과 같다 */
 const TAG_COLOR: Partial<Record<CellStatus, [string, string]>> = {
   fail: ['#d04648', '#ffffff'],
@@ -63,8 +64,10 @@ const TAG_COLOR: Partial<Record<CellStatus, [string, string]>> = {
   na: ['#f4f4f4', '#1f2740'],
 }
 /** 스테이션 강조색 (간판 윗줄·기계 띠·벨트 레일 구역 표시에 같이 쓴다) */
-const ACCENT = [PAL.yellow, PAL.blue, '#ef7d57', '#f4f4f4', PAL.green]
-const CHAIR: Record<StageKey, string> ={ dev: '#3b5dc9', ci: '#257179', staging: '#5d275d', verify: '#b13e53', production: '#3e6e3a' }
+const ACCENT = [PAL.yellow, PAL.blue, '#b48ae8', '#ef7d57', '#f4f4f4', PAL.green]
+/** 기계 모양 번호 (props.ts의 machine) */
+const MACHINE: Record<StageKey, number> = { dev: 0, ci: 1, merge: 5, staging: 2, verify: 3, production: 4 }
+const CHAIR: Record<StageKey, string> ={ dev: '#3b5dc9', ci: '#257179', merge: '#7a4fb0', staging: '#5d275d', verify: '#b13e53', production: '#3e6e3a' }
 
 // ---- 엔티티 ----
 interface Pt { x: number; y: number }
@@ -262,7 +265,7 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
     // 위조 봉투: 거부 수가 늘면 출하장 문으로 날아들어 경비원에게 막힌다
     const rejected = next.security.rejected
     if (!first && rejected > prevRejected) {
-      for (let i = 0; i < Math.min(rejected - prevRejected, 3); i++) forged.push({ x: 476 + i * 6, y: 24 + i * 4, tx: DOORWAY.x + 6, ty: DOORWAY.y - 20 })
+      for (let i = 0; i < Math.min(rejected - prevRejected, 3); i++) forged.push({ x: DOCK_X + 42 + i * 6, y: 24 + i * 4, tx: DOORWAY.x + 6, ty: DOORWAY.y - 20 })
       guard.path = [{ x: DOORWAY.x - 8, y: GUARD_HOME.y }, { x: DOORWAY.x - 8, y: DOORWAY.y }]
       guard.alert = 260
     }
@@ -326,6 +329,7 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
         w.timer = 120 + Math.random() * 140
       }
       if (s && s.unknownCount > 0 && Math.random() < 0.4) w.bubble = { text: '?', color: PAL.gray, ttl: 100 }
+      if (w.stage === 'merge' && Math.random() < 0.6) w.bubble = { text: tr('병합 대기…'), color: '#7a4fb0', ttl: 130 }
       if (w.stage === 'verify' && Math.random() < 0.6) w.bubble = { text: tr('검증 대기…'), color: '#a0700f', ttl: 130 }
       return
     }
@@ -545,9 +549,9 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
         : s.runCount > 0 ? s.runCount
         : s.count
       text(s ? String(n) : '-', mx + 8, my + 16, color, F11B)
-      // 상태 모양 아이콘 (LCD 오른쪽 위): 실패 ✕ / 확인 불가 ? / 오프라인 ⊘ / 검증 대기 ‖
+      // 상태 모양 아이콘 (LCD 오른쪽 위): 실패 ✕ / 확인 불가 ? / 오프라인 ⊘ / 병합·검증 대기 ‖
       const icon: StatusIconKind | null = !s ? 'offline' : s.failCount ? 'fail' : s.unknownCount ? 'unknown'
-        : k === 'verify' && s.count ? 'wait' : null
+        : (k === 'verify' || k === 'merge') && s.count ? 'wait' : null
       // 대기 아이콘(‖)이 뜬 기계는 글자도 '대기'로 맞춘다 (실패·확인 불가가 먼저)
       const sub = lcdText(!s ? '' : s.failCount ? '실패' : s.unknownCount ? '확인?' : s.runCount && k !== 'dev' ? '가동' : busy && icon !== 'wait' ? '작업' : '대기')
       text(sub, mx + 8, my + 27, shade(color, 0.85), F9)
@@ -587,6 +591,12 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
           for (let d = 0; d < 4; d++) r(sx + 1 + d * 2, sy + 4, 1, 1, fail && d === 2 ? PAL.red : PAL.green)
           break
         }
+        case 'merge': // 가지가 본선에 합쳐지는 그림
+          r(sx + 1, sy + 4, 8, 1, PAL.steelLight)
+          r(sx + 2, sy + 1, 3, 1, '#b48ae8')
+          r(sx + 5, sy + 2, 1, 2, '#b48ae8')
+          if (busy) r(sx + 1 + (Math.floor(t / 10) % 8), sy + 4, 1, 1, PAL.yellow)
+          break
         case 'staging':
           r(sx + 1, sy + 2, 8, 2, '#1c2740')
           if (busy) r(sx + 1 + (Math.floor(t / 8) % 8), sy + 2, 1, 2, PAL.yellow)
@@ -604,7 +614,7 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
       }
     })
     // staging 서버 랙 LED
-    const rx = colX(2) + 40
+    const rx = colX(stageIndex('staging')) + 40
     for (let k = 0; k < 5; k++) {
       const on = busyOf('staging') ? (Math.floor(t / (5 + k)) + k) % 3 !== 0 : k === 0
       r(rx + 3, 244 + k * 5, 2, 1, on ? (k % 2 ? PAL.green : PAL.blue) : '#2a2f40')
@@ -759,7 +769,7 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
   function drawTruck() {
     ctx.save()
     ctx.beginPath()
-    ctx.rect(446, 16, 66, H - 16)
+    ctx.rect(DOCK_X + 12, 16, 66, H - 16)
     ctx.clip()
     const ty = Math.round(truckState.y)
     ctx.fillStyle = 'rgba(20,17,31,0.35)'
@@ -881,6 +891,7 @@ export function createScene(canvas: HTMLCanvasElement, opts: { reducedMotion: bo
   const ROLE: Record<StageKey, string> = {
     dev: '열린 PR에서 코드를 만드는 단계를 맡아요.',
     ci: 'CI 자동 검사(테스트·빌드) 결과를 지켜봐요.',
+    merge: 'CI를 통과한 PR이 main에 병합됐는지 확인해요.',
     staging: 'PR이 테스트 서버(Staging)에 설치됐는지 확인해요.',
     verify: '사람이 최종 확인하고 승인하는 단계를 맡아요.',
     production: 'PR이 실제 운영 서버에 배포됐는지 확인해요.',
@@ -977,7 +988,7 @@ function renderBackground(): HTMLCanvasElement {
     r(DOCK_X, y, 4, 3, PAL.yellow)
     r(DOCK_X, y + 3, 4, 3, '#2a2433')
   }
-  label(tr('출하장'), 476, 160, '#9aa3ad', F11)
+  label(tr('출하장'), DOCK_X + 42, 160, '#9aa3ad', F11)
 
   // ---- 뒷벽 ----
   r(8, 8, W - 16, 6, '#1d2237')
@@ -995,13 +1006,13 @@ function renderBackground(): HTMLCanvasElement {
   r(PART_X, 33, DOCK_X - PART_X, 1, '#8b9bb4')
   for (let x = PART_X + 14; x < DOCK_X; x += 61) r(x, 31, 4, 8, '#4a5674')
   // 출하장 문 (셔터가 반쯤 올라감)
-  r(446, 14, 58, 42, '#0f0d18')
-  r(448, 16, 54, 10, '#7d8794')
-  for (let y = 17; y < 26; y += 2) r(448, y, 54, 1, '#68717e')
-  r(446, 14, 2, 42, PAL.yellow)
-  r(502, 14, 2, 42, PAL.yellow)
-  for (let y = 14; y < 56; y += 6) { r(446, y, 2, 3, '#2a2433'); r(502, y, 2, 3, '#2a2433') }
-  blit(g, extinguisher(), 436, 36)
+  r(DOCK_X + 12, 14, 58, 42, '#0f0d18')
+  r(DOCK_X + 14, 16, 54, 10, '#7d8794')
+  for (let y = 17; y < 26; y += 2) r(DOCK_X + 14, y, 54, 1, '#68717e')
+  r(DOCK_X + 12, 14, 2, 42, PAL.yellow)
+  r(DOCK_X + 68, 14, 2, 42, PAL.yellow)
+  for (let y = 14; y < 56; y += 6) { r(DOCK_X + 12, y, 2, 3, '#2a2433'); r(DOCK_X + 68, y, 2, 3, '#2a2433') }
+  blit(g, extinguisher(), DOCK_X + 2, 36)
 
   // 관제실: 벽 장식 · 콘솔 · 수신함
   blit(g, wallBoard(80, 24), 12, 14)
@@ -1014,7 +1025,7 @@ function renderBackground(): HTMLCanvasElement {
   // 스테이션: 간판 · 기계 · 책상
   STAGE_KEYS.forEach((k, i) => {
     const x = colX(i)
-    const name = tr({ dev: '개발', ci: 'CI 검사', staging: 'Staging', verify: '검증', production: '운영' }[k])
+    const name = tr({ dev: '개발', ci: 'CI 검사', merge: 'main', staging: 'Staging', verify: '검증', production: '운영' }[k])
     const accent = ACCENT[i]!
     // 라틴 문자가 든 이름만 Galmuri11 (Galmuri9에서는 'CI'가 붙어 보인다), 한글은 Galmuri9로 폭을 아낀다
     const font = /[A-Za-z]/.test(name) ? F11 : F9
@@ -1025,7 +1036,7 @@ function renderBackground(): HTMLCanvasElement {
     r(sx, 16, tw, 15, '#1f2740')
     r(sx, 16, tw, 1, accent)
     label(name, x + 28, font === F11 ? 18 : 19, INK, font)
-    blit(g, machine(accent, i), x + 4, MACHINE_Y)
+    blit(g, machine(accent, MACHINE[k]), x + 4, MACHINE_Y)
 
     blit(g, desk(40), x + 7, DESK_Y)
     blit(g, monitor(), x + 15, DESK_Y - 9)
@@ -1037,7 +1048,7 @@ function renderBackground(): HTMLCanvasElement {
   })
 
   // 바닥 소품
-  blit(g, serverRack(), colX(2) + 40, 236)
+  blit(g, serverRack(), colX(3) + 40, 236)
   blit(g, plant(true), 14, 236)
   blit(g, waterCooler(), 90, 236)
   blit(g, shelf(3), 40, 252)
@@ -1045,10 +1056,10 @@ function renderBackground(): HTMLCanvasElement {
   blit(g, pallet(), colX(0) + 30, 254)
   blit(g, barrel(), colX(1) + 30, 256)
   blit(g, barrel('#b13e53'), colX(1) + 43, 258)
-  blit(g, pallet(), colX(3) + 28, 254)
-  blit(g, plant(true), colX(4) + 42, 246)
-  blit(g, poster(), 444, 236)
-  label(tr('안전'), 455, 252, PAL.yellow, F9)
+  blit(g, pallet(), colX(4) + 28, 254)
+  blit(g, plant(true), colX(5) + 42, 246)
+  blit(g, poster(), DOCK_X + 10, 236)
+  label(tr('안전'), DOCK_X + 21, 252, PAL.yellow, F9)
 
   // 칸막이 벽 (관제실 ↔ 생산 라인), 출입문 하나
   for (const [y0, y1] of [[FLOOR_Y, DOOR_Y0], [DOOR_Y1, H - 8]] as const) {

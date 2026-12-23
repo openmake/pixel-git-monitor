@@ -4,11 +4,12 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { MatrixResponse, MetaResponse } from '../shared/types'
 import { createApprovalDesk } from './approval'
-import type { MonitorConfig } from './config'
+import { stagesOf, type MonitorConfig } from './config'
 import { EVENT_RETENTION_DAYS, type Store, type StoredEvent } from './db'
 import { buildFacts, evaluate } from './engine'
 import { createIngestRouter, createSecurityLog, type SecurityLog } from './ingest'
 import { createReposRouter } from './repos'
+import { listWork } from './work'
 import type { GithubReader } from './resync'
 
 export interface AppOptions {
@@ -78,7 +79,9 @@ export function createApp(opts: AppOptions): express.Express {
 
   const app = express()
   app.disable('x-powered-by')
-  app.set('trust proxy', false)
+  // 같은 컴퓨터의 HTTPS 프록시가 붙인 X-Forwarded-*만 믿는다. HTTPS 여부(Secure 쿠키)와
+  // 실제 접속 IP(속도 제한)를 알기 위해서다. 외부에서 직접 온 요청의 헤더는 무시된다.
+  app.set('trust proxy', 'loopback')
 
   app.use((_req, res, next) => {
     res.set({
@@ -113,7 +116,7 @@ export function createApp(opts: AppOptions): express.Express {
     const meta: MetaResponse = {
       title: config.title,
       demo: store.getMeta('demo') === 'true',
-      stages: config.glossary.stages,
+      stages: stagesOf(config),
       refreshSeconds: config.ui.refreshSeconds,
       resyncMinutes: config.collection.resyncMinutes,
       repos: config.repos,
@@ -127,6 +130,7 @@ export function createApp(opts: AppOptions): express.Express {
     const body: MatrixResponse = {
       generatedAt: now().toISOString(),
       rows: out.rows,
+      work: listWork(store, config, out.rows, now()),
       counts: out.counts,
       environments: out.environments,
       collection: config.repos.map((repo) => {
@@ -167,12 +171,14 @@ export function createApp(opts: AppOptions): express.Express {
   // 서버 로그로만 남긴다. body-parser 오류(400 잘못된 JSON, 413 본문 초과)도
   // 여기로 온다. 반드시 마지막에 둔다.
   app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-    console.error('[pixel-monitor] 요청 처리 오류:', err)
     const rawStatus = (err as { status?: unknown; statusCode?: unknown } | null)?.statusCode
       ?? (err as { status?: unknown } | null)?.status
     const status = typeof rawStatus === 'number' && Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus < 600
       ? rawStatus
       : 500
+    // body-parser 오류는 body 속성과 메시지에 요청 본문(비밀번호일 수 있음)을 담으므로 4xx는 종류만 남긴다
+    if (status < 500) console.error(`[pixel-monitor] 잘못된 요청 (${status}): ${String((err as { type?: unknown } | null)?.type ?? 'unknown')}`)
+    else console.error('[pixel-monitor] 요청 처리 오류:', err instanceof Error ? err.stack : String(err))
     const message = status === 413
       ? '요청 본문이 너무 큽니다'
       : status === 400

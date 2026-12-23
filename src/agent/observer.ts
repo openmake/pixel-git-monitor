@@ -6,6 +6,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
+import type { WorkBranch } from '../shared/types'
 import { postSubmission, seqGenerator } from './client'
 
 export interface AgentTarget {
@@ -14,6 +15,8 @@ export interface AgentTarget {
   revisionFile?: string
   /** 또는 배포 사본의 git 디렉터리 */
   gitDir?: string
+  /** (선택) 개발용 저장소 폴더. 딸린 worktree까지 살펴 GitHub에 없는 작업 브랜치를 보고한다 */
+  workDir?: string
 }
 
 export interface AgentConfig {
@@ -59,6 +62,7 @@ export function validateAgentConfig(cfg: unknown): string[] {
       }
       const tt = t as Partial<AgentTarget>
       if (typeof tt.repo !== 'string' || !/^[^/\s]+\/[^/\s]+$/.test(tt.repo)) errors.push(`${label}.repo는 owner/repo 형식이어야 합니다`)
+      if (tt.workDir !== undefined && (typeof tt.workDir !== 'string' || !tt.workDir.trim())) errors.push(`${label}.workDir은 비어 있지 않은 문자열이어야 합니다`)
       if (typeof tt.revisionFile !== 'string' && typeof tt.gitDir !== 'string') errors.push(`${label}에는 revisionFile 또는 gitDir 중 하나가 필요합니다`)
       else {
         if (typeof tt.revisionFile === 'string' && !tt.revisionFile.trim()) errors.push(`${label}.revisionFile이 비어 있습니다`)
@@ -83,6 +87,33 @@ export async function readInstalledSha(t: AgentTarget): Promise<string> {
   else throw new Error(`${t.repo}: revisionFile 또는 gitDir 필요`)
   if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error(`${t.repo}: 설치 커밋 형식 오류`)
   return sha
+}
+
+/** 한 번에 보고하는 브랜치 수 상한 (서버도 같은 값으로 검사한다) */
+const MAX_WORK_BRANCHES = 50
+
+/** 개발 폴더와 딸린 worktree에서 GitHub에 없는 작업(올리지 않은 커밋이나 커밋하지 않은 변경)이 있는 브랜치를 읽는다 */
+export async function readLocalWork(workDir: string): Promise<WorkBranch[]> {
+  // --no-optional-locks: 개발 중인 폴더의 index를 잠그지 않는다
+  const git = async (dir: string, ...args: string[]) =>
+    (await run('git', ['--no-optional-locks', '-C', dir, ...args], { timeout: 15_000, maxBuffer: 16 * 1024 * 1024 })).stdout
+  const list = await git(expandHome(workDir), 'worktree', 'list', '--porcelain')
+  const out: WorkBranch[] = []
+  for (const block of list.split('\n\n')) {
+    const dir = /^worktree (.+)$/m.exec(block)?.[1]
+    const name = /^branch refs\/heads\/(.+)$/m.exec(block)?.[1]
+    if (!dir || !name || /^prunable/m.test(block)) continue
+    try {
+      const [sha, committedAt] = (await git(dir, 'log', '-1', '--format=%H %cI')).trim().split(' ')
+      const unpushed = Number((await git(dir, 'rev-list', '--count', 'HEAD', '--not', '--remotes')).trim())
+      const changed = (await git(dir, 'status', '--porcelain')).split('\n').filter(Boolean).length
+      if (unpushed || changed) out.push({ name, sha: sha!, committed_at: committedAt!, unpushed, changed })
+    } catch (err) {
+      // worktree 하나가 깨졌다고 나머지 보고까지 막지 않는다
+      console.error(`[agent] ${name} 읽기 실패: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+  return out.sort((a, b) => Date.parse(b.committed_at) - Date.parse(a.committed_at)).slice(0, MAX_WORK_BRANCHES)
 }
 
 export interface ObserverOptions {
@@ -117,6 +148,17 @@ export function createObserver(cfg: AgentConfig, opts: ObserverOptions) {
             results.push({ repo: t.repo, ok: r.status < 300, status: r.status, sha, error: r.error })
           } catch (err) {
             results.push({ repo: t.repo, ok: false, error: err instanceof Error ? err.message : String(err) })
+          }
+          if (!t.workDir) continue
+          try {
+            const branches = await readLocalWork(t.workDir)
+            const r = await postSubmission(
+              { monitorUrl: cfg.monitorUrl, keyId: cfg.keyId, secret: opts.secret, fetch: opts.fetch, now },
+              { kind: 'work', seq: nextSeq(), env: cfg.env, repo: t.repo, branches, observed_at: now().toISOString() },
+            )
+            results.push({ repo: `${t.repo} work(${branches.length})`, ok: r.status < 300, status: r.status, error: r.error })
+          } catch (err) {
+            results.push({ repo: `${t.repo} work`, ok: false, error: err instanceof Error ? err.message : String(err) })
           }
         }
         return results

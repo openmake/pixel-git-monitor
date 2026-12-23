@@ -367,8 +367,8 @@ describe('engine', () => {
     const result = evaluate({ facts, config, now })
 
     expect(result.rows).toHaveLength(1)
-    expect(result.rows[0]!.cells[3]!.status).toBe('fail') // verify = 반려
-    expect(result.rows[0]!.cells[3]!.text).toContain('반려')
+    expect(result.rows[0]!.cells[4]!.status).toBe('fail') // verify = 반려
+    expect(result.rows[0]!.cells[4]!.text).toContain('반려')
     store.close()
   })
 
@@ -404,9 +404,9 @@ describe('engine', () => {
     const result = evaluate({ facts, config, now })
 
     expect(result.rows).toHaveLength(1)
-    expect(result.rows[0]!.cells[3]!.status).toBe('pass') // verify = 승인 완료
-    expect(result.rows[0]!.cells[3]!.text).toContain('승인 완료')
-    expect(result.rows[0]!.cells[3]!.text).toContain('approver2')
+    expect(result.rows[0]!.cells[4]!.status).toBe('pass') // verify = 승인 완료
+    expect(result.rows[0]!.cells[4]!.text).toContain('승인 완료')
+    expect(result.rows[0]!.cells[4]!.text).toContain('approver2')
     store.close()
   })
 
@@ -542,7 +542,7 @@ describe('engine', () => {
     const result = evaluate({ facts, config, now })
 
     expect(result.rows).toHaveLength(1)
-    expect(result.rows[0]!.cells[2]!.status).toBe('pass') // staging 설치됨
+    expect(result.rows[0]!.cells[3]!.status).toBe('pass') // staging 설치됨
     store.close()
   })
 
@@ -608,7 +608,7 @@ describe('C3: 끊긴 관측은 GitHub 배포 기록으로 폴백한다', () => {
     const env = result.environments.find((e) => e.env === 'stg')!
     expect(env.source).toBe('github')
     expect(env.fresh).toBe(true)
-    expect(result.rows[0]!.cells[2]!.status).toBe('pass') // staging 설치됨
+    expect(result.rows[0]!.cells[3]!.status).toBe('pass') // staging 설치됨
     store.close()
   })
 

@@ -1,7 +1,7 @@
-import type { ApprovalStatus, CollectionStatus, EnvStatus, MatrixResponse, MatrixRow, MetaResponse, Overall, ReposResponse, SecurityStatus } from '../shared/types'
+import type { ApprovalStatus, CollectionStatus, EnvStatus, LocalWork, MatrixResponse, MatrixRow, MetaResponse, Overall, ReposResponse, SecurityStatus, StageKey } from '../shared/types'
 import { createScene, H, stageCenterX, W, type PersonInfo, type Scene } from './factory'
 import { detectLang, getLang, overallName, setLang, stageName, t, trServer, type Lang } from '../shared/i18n'
-import { repoLabel, splitPrListRows } from '../shared/prList'
+import { repoLabel, splitPrListRows, summarizeRepos } from '../shared/prList'
 
 // ---- 화면 언어 (영어·한국어) ----
 const LANG_KEY = 'px-lang'
@@ -77,7 +77,7 @@ function ago(iso: string | null): string {
 
 /** 상태 아이콘·이름 한 벌 — 표·카운터·주의 띠에서 같이 쓴다 */
 const STATUS_ICON: Record<string, string> = { pass: '✓', done: '✓', fail: '✕', run: '⚙', wait: '…', unknown: '?', na: '–' }
-const STAGE_SHORT: Record<string, string> = { dev: t('개발'), ci: t('CI'), staging: t('STG'), verify: t('검증'), production: t('운영') }
+const STAGE_SHORT: Record<string, string> = { dev: t('개발'), ci: t('CI'), merge: 'main', staging: t('STG'), verify: t('검증'), production: t('운영') }
 
 // ---- 공장 캔버스 ----
 
@@ -93,7 +93,7 @@ async function loadFonts() {
 
 /**
  * 도트가 고르게 보이도록 기기 픽셀 기준 정수 배율로만 확대한다.
- * 화면이 512px보다 좁으면(모바일) 1배를 유지하고 좌우로 밀어서 본다 — 글자를 읽을 수 있는 최소 크기.
+ * 화면이 캔버스 폭(W)보다 좁으면(모바일) 1배를 유지하고 좌우로 밀어서 본다 — 글자를 읽을 수 있는 최소 크기.
  */
 let scale = 1
 function fitCanvas() {
@@ -232,8 +232,39 @@ function sortRows(rows: MatrixRow[]): MatrixRow[] {
   return rows.map((r, i) => ({ r, i })).sort((a, b) => rank(a.r) - rank(b.r) || a.i - b.i).map((x) => x.r)
 }
 
-function renderPRList(container: HTMLElement, rows: MatrixRow[]) {
-  if (!rows.length) {
+/** 저장소별 요약 줄. 열린 PR이 없는 저장소도 감시 중임을 보여준다 */
+function renderRepoSummary(container: HTMLElement, d: MatrixResponse) {
+  const work = d.work ?? []
+  container.innerHTML = summarizeRepos(d.rows, d.collection.map((c) => c.repo)).map((s) => `<li>
+      <span class="repo-tag" title="${esc(s.repo)}">${esc(repoName(s.repo))}</span>
+      ${work.length ? `<b>${esc(t('로컬 작업 {n}', { n: work.filter((w) => w.repo === s.repo).length }))}</b>` : ''}
+      <b>${esc(t('열림 {n}', { n: s.open }))}</b>
+      <span class="dim">${esc(t('병합 {n}', { n: s.merged }))}${s.lastActivityAt ? ` · ${esc(t('최근 활동 {ago}', { ago: ago(s.lastActivityAt) }))}` : ''}</span>
+    </li>`).join('')
+}
+
+/** 아직 GitHub에 없는 로컬 작업 한 줄 */
+function workRowHtml(w: LocalWork, stages: { key: StageKey }[]): string {
+  const detail = [
+    w.unpushed ? t('올리지 않은 커밋 {n}개', { n: w.unpushed }) : '',
+    w.changed ? t('수정 중 파일 {n}개', { n: w.changed }) : '',
+    t('마지막 커밋 {ago}', { ago: ago(w.committedAt) }),
+    w.fresh ? '' : t('보고 끊김 · {ago}', { ago: ago(w.observedAt) }),
+  ].filter(Boolean).join(' · ')
+  const status = w.fresh ? 'run' : 'unknown'
+  const text = w.fresh ? t('개발 중') : t('확인 불가')
+  return `<div class="pr-row overall-${status}">`
+    + `<div class="pr-cell number work">${t('로컬')}</div>`
+    + `<div class="pr-cell title-cell"><span class="repo-tag" title="${esc(w.repo)}">${esc(repoName(w.repo))}</span> <span class="title-text" title="${esc(`${w.env} · ${short(w.sha)}`)}">${esc(w.branch)}</span> <span class="author">${esc(detail)}</span><span class="overall-text ${status}">${STATUS_ICON[status]} ${esc(text)} · ${t('GitHub에 없음')}</span></div>`
+    + stages.map(({ key }) => {
+      const cell = key === 'dev' ? status : 'na'
+      return `<div class="stage-cell ${cell}${key === 'dev' ? ' here' : ''}"><span class="icon" aria-hidden="true">${STATUS_ICON[cell]}</span><span class="stage-name">${STAGE_SHORT[key] ?? key}</span><span class="txt">${key === 'dev' ? esc(text) : ''}</span></div>`
+    }).join('')
+    + `</div>`
+}
+
+function renderPRList(container: HTMLElement, rows: MatrixRow[], work: LocalWork[]) {
+  if (!rows.length && !work.length) {
     const empty = `<div class="empty-state">${t('수집된 PR이 없습니다. GitHub 동기화를 기다려 주세요…')}</div>`
     if (empty !== lastListHtml) {
       container.innerHTML = empty
@@ -248,6 +279,7 @@ function renderPRList(container: HTMLElement, rows: MatrixRow[]) {
   const shown = view.shown
 
   let html = `<div class="pr-row header"><div>PR</div><div>${t('제목')}</div>${stages.map((s) => `<div>${esc(stageName(s.key, s.label))}</div>`).join('')}</div>`
+  for (const w of work) html += workRowHtml(w, stages)
   if (!view.openTotal) html += `<div class="empty-state small">${t('열린 PR이 없습니다')}</div>`
   for (const row of shown) {
     html += `<div class="pr-row overall-${row.overall}" id="${prRowId(row)}">`
@@ -282,11 +314,11 @@ function renderPRList(container: HTMLElement, rows: MatrixRow[]) {
   document.getElementById('toggleMerged')?.addEventListener('click', () => {
     showMerged = !showMerged
     if (!showMerged) showDone = false
-    if (latest) renderPRList(container, latest.rows)
+    if (latest) renderPRList(container, latest.rows, latest.work ?? [])
   })
   document.getElementById('toggleDone')?.addEventListener('click', () => {
     showDone = !showDone
-    if (latest) renderPRList(container, latest.rows)
+    if (latest) renderPRList(container, latest.rows, latest.work ?? [])
   })
 
   if (focused?.id) document.getElementById(focused.id)?.focus({ preventScroll: true })
@@ -668,7 +700,8 @@ async function refresh() {
     const items = attentionItems(data)
     renderAttention(document.getElementById('attention')!, items)
     renderSummary(document.getElementById('srSummary')!, data, items)
-    renderPRList(document.getElementById('prList')!, data.rows)
+    renderRepoSummary(document.getElementById('repoSummary')!, data)
+    renderPRList(document.getElementById('prList')!, data.rows, data.work ?? [])
     renderCounters(document.getElementById('counters')!, data.counts)
     renderEnvironments(document.getElementById('envList')!, data.environments)
     renderSecurity(document.getElementById('securityList')!, data.security)

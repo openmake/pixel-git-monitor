@@ -64,7 +64,11 @@ export function initRepos(config: MonitorConfig, store: Store): void {
   }
 }
 
+const PROXY_HEADERS = ['x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-real-ip', 'forwarded', 'via']
+
+/** 서버 컴퓨터에서 직접 온 요청인지. 같은 컴퓨터의 프록시가 넘긴 요청은 실제 발신지를 믿을 수 없어 로컬로 보지 않는다 */
 function isLoopback(req: Request): boolean {
+  if (PROXY_HEADERS.some((h) => req.headers[h] !== undefined)) return false
   const a = req.socket.remoteAddress ?? ''
   return a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1'
 }

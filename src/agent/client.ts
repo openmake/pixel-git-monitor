@@ -1,5 +1,5 @@
 import { HEADER_KEY_ID, HEADER_SIGNATURE, HEADER_TIMESTAMP, signSubmission } from '../shared/sign'
-import type { ObservationSubmission } from '../shared/types'
+import type { ObservationSubmission, WorkSubmission } from '../shared/types'
 
 export interface ClientOptions {
   monitorUrl: string
@@ -15,7 +15,7 @@ export interface ClientOptions {
 export const FETCH_TIMEOUT_MS = 10_000
 
 /** 서명해서 모니터에 제출한다. 서명 대상 = `${timestamp}.${본문}` */
-export async function postSubmission(opts: ClientOptions, body: ObservationSubmission): Promise<{ status: number; error?: string }> {
+export async function postSubmission(opts: ClientOptions, body: ObservationSubmission | WorkSubmission): Promise<{ status: number; error?: string }> {
   const f = opts.fetch ?? fetch
   const json = JSON.stringify(body)
   const ts = String(Math.floor((opts.now?.() ?? new Date()).getTime() / 1000))

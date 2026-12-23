@@ -2,11 +2,11 @@
 
 export type CellStatus = 'pass' | 'fail' | 'run' | 'wait' | 'unknown' | 'na'
 export type Overall = 'fail' | 'unknown' | 'run' | 'wait' | 'done'
-/** 공장 라인 순서: 개발 → CI 검사 → Staging 설치 → 검증(자동) → 운영 출하 */
-export type StageKey = 'dev' | 'ci' | 'staging' | 'verify' | 'production'
+/** 공장 라인 순서: 개발 → CI 검사 → main 병합 → Staging 설치 → 검증(자동) → 운영 출하 */
+export type StageKey = 'dev' | 'ci' | 'merge' | 'staging' | 'verify' | 'production'
 export type EnvRole = 'dev' | 'staging' | 'production'
 
-export const STAGE_KEYS: StageKey[] = ['dev', 'ci', 'staging', 'verify', 'production']
+export const STAGE_KEYS: StageKey[] = ['dev', 'ci', 'merge', 'staging', 'verify', 'production']
 export const OVERALL_KEYS: Overall[] = ['fail', 'unknown', 'run', 'wait', 'done']
 
 export interface Cell {
@@ -112,9 +112,45 @@ export interface FactoryStatus {
   counts: Record<Overall, number>
 }
 
+/** 개발 폴더(worktree)의 브랜치 하나. 코드·파일 이름은 담지 않는다 */
+export interface WorkBranch {
+  name: string
+  sha: string
+  committed_at: string
+  /** 원격에 없는 커밋 수 */
+  unpushed: number
+  /** 커밋하지 않은 파일 수 */
+  changed: number
+}
+
+/** 관측 에이전트의 로컬 작업 제출 본문 (서명 대상). 매번 전체 목록을 보내 이전 것을 대신한다 */
+export interface WorkSubmission {
+  kind: 'work'
+  seq: number
+  env: string
+  repo: string
+  branches: WorkBranch[]
+  observed_at: string
+}
+
+/** 화면에 보일 로컬 작업 한 줄 */
+export interface LocalWork {
+  repo: string
+  env: string
+  branch: string
+  sha: string
+  committedAt: string
+  unpushed: number
+  changed: number
+  observedAt: string
+  fresh: boolean
+}
+
 export interface MatrixResponse {
   generatedAt: string
   rows: MatrixRow[]
+  /** 아직 GitHub에 올리지 않은 작업. 예전 서버의 응답에는 없다 */
+  work?: LocalWork[]
   counts: Record<Overall, number>
   environments: EnvStatus[]
   collection: CollectionStatus[]

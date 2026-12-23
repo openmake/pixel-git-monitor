@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { openStore } from '../src/server/db'
 import { buildFacts, evaluate, includesCommit } from '../src/server/engine'
-import type { MonitorConfig } from '../src/server/config'
+import { stagesOf, type MonitorConfig } from '../src/server/config'
+import { STAGE_KEYS } from '../src/shared/types'
 import { REPO, sha, testConfig } from './helpers'
 
 const NOW = '2026-11-28T00:10:00.000Z'
@@ -147,7 +148,7 @@ describe('저장소별 설정 (repoSettings)', () => {
   it('배포 단계가 없는 저장소는 CI만 통과하면 완료다 (키 대소문자 무시)', () => {
     for (const approvalOn of [true, false]) {
       const row = line({ repoSettings: localOnly, approvalOn })
-      expect(statusOf(row)).toEqual({ dev: 'pass', ci: 'pass', staging: 'na', verify: 'na', production: 'na' })
+      expect(statusOf(row)).toEqual({ dev: 'pass', ci: 'pass', merge: 'pass', staging: 'na', verify: 'na', production: 'na' })
       expect(row.overall).toBe('done')
       expect(row.station).toBeNull()
     }
@@ -156,6 +157,7 @@ describe('저장소별 설정 (repoSettings)', () => {
   it('배포 단계가 없어도 열린 PR은 완료가 아니다', () => {
     const row = line({ repoSettings: localOnly, open: true })
     expect(row.overall).toBe('wait')
+    expect(row.station).toBe('merge')
   })
 
   it('staging만 없으면 검증도 빠지고 운영 설치를 기다린다', () => {
@@ -166,9 +168,10 @@ describe('저장소별 설정 (repoSettings)', () => {
     expect(done.overall).toBe('done')
     // 수동 승인이 켜져 있어도 검증이 없으니 운영 '배포 대기'를 승인 대기로 가리지 않는다
     expect(statusOf(line({ repoSettings: rs, production: sha('a') })).production).toBe('wait')
-    // CI를 통과한 열린 PR은 운영 단계에서 병합을 기다린다
+    // CI를 통과한 열린 PR은 main 병합 단계에서 병합을 기다린다
     const open = line({ repoSettings: rs, open: true })
-    expect(open.station).toBe('production')
+    expect(open.station).toBe('merge')
+    expect(statusOf(open).production).toBe('na')
   })
 
   it('없는 배포 단계의 환경은 관측 목록에 넣지 않는다', () => {
@@ -184,6 +187,33 @@ describe('저장소별 설정 (repoSettings)', () => {
     const row = line({ repoSettings: { [REPO]: { checks: ['other'] } }, approvalOn: false })
     expect(statusOf(row).ci).toBe('wait')
     expect(statusOf(line({ repoSettings: { [REPO]: { checks: ['ci'] } }, approvalOn: false })).ci).toBe('pass')
+  })
+})
+
+describe('main 병합 단계', () => {
+  const mergeCell = (row: ReturnType<typeof line>) => row.cells.find((c) => c.stage === 'merge')!
+
+  it('CI를 통과한 열린 PR은 병합 대기, 통과 전이면 해당 없음이다', () => {
+    const ready = line({ open: true })
+    expect(mergeCell(ready)).toMatchObject({ status: 'wait', text: '병합 대기' })
+    expect(statusOf(ready)).toMatchObject({ staging: 'na', verify: 'na', production: 'na' })
+    expect(ready.station).toBe('merge')
+    const notReady = line({ open: true, repoSettings: { [REPO]: { checks: ['other'] } } })
+    expect(mergeCell(notReady)).toMatchObject({ status: 'na', text: '미병합' })
+    expect(notReady.station).toBe('ci')
+  })
+
+  it('병합되면 main에 들어간 커밋을 보여준다', () => {
+    const cell = mergeCell(line({}))
+    expect(cell.status).toBe('pass')
+    expect(cell.text).toBe(`병합 ${cell.sha!.slice(0, 7)}`)
+  })
+
+  it('단계 이름이 5개뿐인 예전 설정에서도 단계가 빠지지 않는다', () => {
+    const config = testConfig()
+    config.glossary.stages = config.glossary.stages.filter((s) => s.key !== 'merge')
+    expect(stagesOf(config).map((s) => s.key)).toEqual(STAGE_KEYS)
+    expect(stagesOf(config)[2]!.label).toBe('main 병합')
   })
 })
 

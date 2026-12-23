@@ -228,7 +228,7 @@ a.attn:hover, a.attn:focus-visible { background: var(--floor); outline: none; }
 
 .pr-row {
   display: grid;
-  grid-template-columns: 56px minmax(180px, 1fr) repeat(5, 112px);
+  grid-template-columns: 56px minmax(180px, 1fr) repeat(6, 112px);
   gap: 2px;
   align-items: stretch;
   min-height: 32px;
@@ -256,11 +256,14 @@ a.attn:hover, a.attn:focus-visible { background: var(--floor); outline: none; }
   white-space: nowrap;
 }
 .pr-cell.number { font-weight: 700; color: var(--accent); justify-content: center; }
+.pr-cell.number.work { font-size: 12px; }
 .pr-cell.title-cell { gap: 6px; }
 .pr-cell.title-cell .title-text { overflow: hidden; text-overflow: ellipsis; }
 .pr-cell.title-cell a { color: var(--ink); text-decoration: none; }
 .pr-cell.title-cell a:hover { color: var(--accent); text-decoration: underline; }
 .repo-tag { font-size: 11px; font-weight: 400; padding: 0 4px; border: 1px solid var(--wall); color: var(--accent); border-radius: var(--radius-sm); flex-shrink: 0; white-space: nowrap; }
+.repo-summary { list-style: none; margin: 0 0 8px; padding: 0 var(--gutter); display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: 13px; }
+.repo-summary li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .author { color: var(--ink-muted); font-size: 12px; flex-shrink: 0; }
 .overall-text { display: none; }
 
@@ -418,8 +421,8 @@ code { font-family: var(--pixel); font-size: 12px; color: var(--accent); backgro
 /* =============================================
    반응형
    ============================================= */
-@media (max-width: 960px) {
-  .pr-row { grid-template-columns: 44px minmax(112px, 1fr) repeat(5, 76px); }
+@media (max-width: 1024px) {
+  .pr-row { grid-template-columns: 44px minmax(112px, 1fr) repeat(6, minmax(70px, 100px)); }
   .stage-cell { font-size: 11px; }
 }
 
@@ -446,10 +449,10 @@ code { font-family: var(--pixel); font-size: 12px; color: var(--accent); backgro
   .env-row { grid-template-columns: auto auto 1fr; }
   .env-row .dim { display: none; }
 
-  /* PR 카드: [번호 | 제목] / [단계 칩 5개] */
+  /* PR 카드: [번호 | 제목] / [단계 칩 6개] */
   .pr-row.header { display: none; }
   .pr-row {
-    grid-template-columns: repeat(5, 1fr);
+    grid-template-columns: repeat(6, 1fr);
     gap: 2px;
     padding: 6px;
     margin-bottom: 4px;
@@ -464,7 +467,7 @@ code { font-family: var(--pixel); font-size: 12px; color: var(--accent); backgro
   .pr-row.overall-done { border-left-color: var(--pass); }
   .pr-cell { padding: 2px 4px; }
   .pr-cell.number { grid-column: 1; justify-content: flex-start; }
-  .pr-cell.title-cell { grid-column: 2 / 6; flex-wrap: wrap; white-space: normal; row-gap: 2px; }
+  .pr-cell.title-cell { grid-column: 2 / 7; flex-wrap: wrap; white-space: normal; row-gap: 2px; }
   .pr-cell.title-cell .title-text { flex-basis: 100%; white-space: normal; }
   .overall-text { display: block; flex-basis: 100%; font-size: 12px; }
   .overall-text.fail { color: var(--fail-ink); }

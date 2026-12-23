@@ -84,6 +84,10 @@
         "label": "CI 검사"
       },
       {
+        "key": "merge",
+        "label": "main 병합"
+      },
+      {
         "key": "staging",
         "label": "Staging"
       },

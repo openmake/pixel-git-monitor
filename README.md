@@ -41,7 +41,7 @@ Open the page and enter a GitHub repository address in the **저장소 연결** 
 - Public repositories work without a token (60 API requests/hour, so collection slows to every 30 minutes). Private repositories need a token with read access (see below).
 - Who can change the list: if approvers are configured (`approval.approvers`), a logged-in approver (with CSRF token); otherwise only requests made on the monitor machine itself (`localhost`). Requests must also come from an allowed Host (`approval.allowedHosts`, or `PIXEL_ALLOWED_HOSTS`) and the same Origin. This keeps an exposed monitor from being changed by anyone.
 - You do not need to turn on manual approval (`approval.enabled`) for this — adding approver accounts is enough. A login form then appears under the repository field, so you can connect/disconnect from a LAN or external address while verification stays automatic.
-- If you run the monitor behind a reverse proxy on the same machine, every request looks local — configure approvers in that case.
+- If you run the monitor behind a reverse proxy on the same machine, requests carrying proxy headers (`X-Forwarded-*`, `Forwarded`, `Via`, `X-Real-IP`) are not treated as local. A proxy that adds none of them still looks local, so configure approvers in that case.
 - The connected list is stored in the database; `repos` in the config file is only the initial list for the first run.
 
 ## Always-on example (macOS)
@@ -114,8 +114,9 @@ Manual approval (optional)    ─┘
 
 | Stage | Evidence | Pass condition |
 |---|---|---|
-| Development | PR | Merged (an open PR is "in development" and does not block the overall verdict) |
+| Development | PR | Development finished, i.e. the PR is merged (an open PR is "in development" and does not block the overall verdict) |
 | CI checks | check runs | All required checks in `github.checks` succeeded |
+| Merge to main | PR | Merged into the default branch (an open PR that passed CI is "To merge") |
 | Staging | observation agent (or GitHub deployment records if the observation is stale or no agent is configured) | The installed commit contains the PR's merge commit |
 | Verification | signed staging observation (or, if enabled, approval record) | **Automatic** (default): the staging install containing the PR is confirmed. **Manual** (`approval.enabled`): an approver OK'd a staging commit that contains the PR |
 | Production | observation agent (or GitHub deployment records if the observation is stale or no agent is configured) | The installed commit contains the PR's merge commit |
@@ -196,6 +197,7 @@ Connecting a repository on screen shows its PRs and CI right away, but not in th
 Good to know:
 - Connect the repository on screen first. Reports for a repository that is not connected are rejected and counted as rejected signatures.
 - The agent reports the folder's current commit (`HEAD`). Uncommitted changes and work in other worktrees do not appear.
+- To also see work that is not on GitHub yet, add `"workDir": "~/work/example-app"` (your development checkout) to that target. The agent checks its worktrees too, and branches with unpushed commits or uncommitted changes appear as `Local` rows in the PR flow. Only branch names, commit SHAs and times, and counts are sent, never code or file names. Update the monitor before the agent.
 - The `dev` environment is shown only once it has reported.
 - If a repository has no staging or production, skip those stages in the monitor config. Otherwise they stay `Not observed` and `Unknown`.
 
@@ -223,7 +225,7 @@ Set `approval.enabled` to `true` only if you want a person to sign off on stagin
 
 Security:
 - Passwords are hashed with scrypt. More than 5 failed logins within 10 minutes locks the account.
-- Session cookies are HttpOnly and SameSite=Strict (Secure when served over HTTPS). Sessions are stored in the database, so logins survive a server restart.
+- Session cookies are HttpOnly and SameSite=Strict (Secure when served over HTTPS). Sessions are stored in the database, so logins survive a server restart. Changing an approver's password ends their existing sessions.
 - Approval requests check the CSRF token, Origin and Host (`approval.allowedHosts`, default `127.0.0.1:<port>` and `localhost:<port>`). Logout is checked the same way.
 - Ingest endpoints and logins are rate-limited per IP (`/ingest`: 60 requests/minute; logins: 30 attempts per 10 minutes per IP, plus 5 failed attempts per name per 10 minutes).
 - Secret files (GitHub token file, `monitor.env`) must be readable only by their owner (mode 0600); the server fixes the mode at startup.
@@ -244,7 +246,7 @@ npm run build && npm start
 
 - **"Look here" strip**: gathers only failures, pending approvals (manual mode only), unknowns, lost observations, signature rejections in the last 10 minutes and delayed GitHub collection (over twice the interval) at the top. Clicking an item jumps to that PR or panel.
 - **Pixel factory canvas**: drawn at a native 512×288 resolution and scaled only by integer factors of device pixels, so dots stay the same size. All sprites (characters, machines, props) are drawn in code with no external assets (`src/web/pixel/`). The look is inspired by the 3/4 top-down office style of pixel-agents.
-- **Mobile**: when the screen is narrower than 512px, the canvas stays at 1× and scrolls sideways, automatically scrolling to a station with a problem. Tapping a box pins its PR details. The PR table turns into cards (title + 5 stage chips) and touch targets are at least 44px.
+- **Mobile**: when the screen is narrower than 573px, the canvas stays at 1× and scrolls sideways, automatically scrolling to a station with a problem. Tapping a box pins its PR details. The PR table turns into cards (title + 6 stage chips) and touch targets are at least 44px.
 - **Ordering**: counters and the PR table show what needs attention first (failed → unknown → awaiting verification → in progress → done). Completed PRs are collapsed.
 - **Accessibility**: text colors meet WCAG AA (4.5:1) on the dark background. Canvas content is also provided as a screen-reader summary (`aria-live`). Respects `prefers-reduced-motion`.
 - **Language**: English and Korean. Server messages (verdicts, rejection reasons, errors) are translated on screen, and a test checks that every on-screen string has an English version (`src/shared/i18n.ts`).
@@ -269,7 +271,7 @@ npm run build && npm start
 ## Tests
 
 ```bash
-npm test          # 166 tests: verdict engine · automatic verification · signature verification · webhook · observation agent · manual approval · repository connection · translations
+npm test          # 183 tests: verdict engine · automatic verification · signature verification · webhook · observation agent · manual approval · repository connection · translations
 npm run typecheck
 ```
 

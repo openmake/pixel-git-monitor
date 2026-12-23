@@ -67,6 +67,18 @@ export const EN: Record<string, string> = {
   '제목': 'Title',
   '진행 중인 PR이 없습니다': 'No PRs in progress',
   '열린 PR이 없습니다': 'No open PRs',
+  '로컬': 'Local',
+  '개발 중': 'In dev',
+  '로컬 작업 {n}': '{n} local',
+  '올리지 않은 커밋 {n}개': 'unpushed commits: {n}',
+  '수정 중 파일 {n}개': 'changed files: {n}',
+  '마지막 커밋 {ago}': 'last commit {ago}',
+  '보고 끊김 · {ago}': 'report lost · {ago}',
+  'GitHub에 없음': 'not on GitHub',
+  '저장소별 PR 요약': 'PR summary by repository',
+  '열림 {n}': '{n} open',
+  '병합 {n}': '{n} merged',
+  '최근 활동 {ago}': 'last activity {ago}',
   '봇': 'bot',
   '병합된 PR 숨기기 ▴': 'Hide merged PRs ▴',
   '병합된 PR {n}개 보기 ▾': 'Show merged PRs ({n}) ▾',
@@ -150,6 +162,8 @@ export const EN: Record<string, string> = {
   '검증 대기…': 'Verifying…',
   '열일 중': 'On it!',
   '이상 무!': 'All clear!',
+  'CI를 통과한 PR이 main에 병합됐는지 확인해요.': 'Checks that PRs that passed CI are merged into main.',
+  '병합 대기…': 'To merge…',
   '열린 PR에서 코드를 만드는 단계를 맡아요.': 'Looks after the stage where code is written in open PRs.',
   'CI 자동 검사(테스트·빌드) 결과를 지켜봐요.': 'Watches the CI checks (tests and builds).',
   'PR이 테스트 서버(Staging)에 설치됐는지 확인해요.': 'Checks whether each PR is installed on the test server (Staging).',
@@ -177,7 +191,7 @@ export const EN: Record<string, string> = {
 
 /** 상태 이름 — 설정의 glossary가 한국어여도 영어 화면에서는 이 이름을 쓴다 */
 const OVERALL_EN: Record<string, string> = { fail: 'Failed', run: 'In progress', wait: 'Waiting', unknown: 'Unknown', done: 'Done' }
-const STAGE_EN: Record<string, string> = { dev: 'Dev', ci: 'CI checks', staging: 'Staging', verify: 'Verify', production: 'Production' }
+const STAGE_EN: Record<string, string> = { dev: 'Dev', ci: 'CI checks', merge: 'Merge to main', staging: 'Staging', verify: 'Verify', production: 'Production' }
 
 /** 공장 기계 화면(LCD)은 칸이 좁아 짧은 말을 따로 쓴다 */
 const LCD_EN: Record<string, string> = { '실패': 'FAIL', '확인?': 'UNKN', '가동': 'RUN', '작업': 'BUSY', '대기': 'WAIT' }
@@ -214,6 +228,7 @@ const SERVER_EXACT: Record<string, string> = {
   '커밋 이력 밖': 'Not in log',
   '관측 끊김': 'No signal',
   '개발 중': 'In dev',
+  '개발 완료': 'Dev done',
   '병합됨': 'Merged',
   'CI 통과': 'CI passed',
   'CI 실패': 'CI failed',
@@ -285,6 +300,7 @@ const SERVER_EXACT: Record<string, string> = {
 
 const SERVER_PATTERNS: [RegExp, (...m: string[]) => string][] = [
   [/^(.+) 관측 없음$/, () => 'No report'],
+  [/^병합 \S+$/, () => 'Merged'],
   [/^(.+) 설치됨$/, () => 'Installed'],
   [/^(.+) 배포 대기$/, () => 'To deploy'],
   [/^승인 완료 · (.+)$/, (a) => `Approved · ${a}`],
@@ -293,6 +309,8 @@ const SERVER_PATTERNS: [RegExp, (...m: string[]) => string][] = [
   [/^브랜치 (.+)$/, (b) => `branch ${b}`],
   [/^알 수 없는 필드: (.*)$/, (f) => `Unknown fields: ${f}`],
   [/^이 키는 (.+) 환경만 보고할 수 있음$/, (e) => `This key may only report the ${e} environment`],
+  [/^로컬 작업 형식 오류$/, () => 'Malformed local work report'],
+  [/^(.+) 로컬 작업 (\d+)건$/, (e, n) => `${e} local work: ${n}`],
   [/^(.+) 관측$/, (s) => `${s} observed`],
   [/^(.+) 수신$/, (e) => `${e} received`],
   [/^이미 연결된 저장소입니다: (.+)$/, (r) => `Already connected: ${r}`],

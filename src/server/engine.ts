@@ -1,4 +1,4 @@
-import { checksFor, repoSettingsOf, type MonitorConfig } from './config'
+import { checksFor, repoSettingsOf, stagesOf, type MonitorConfig } from './config'
 import type { StoredEvent } from './db'
 import type {
   ApprovalRecord, Cell, CellStatus, EnvRole, EnvStatus, FactoryStage, FactoryStatus, MatrixRow, Overall, StageKey,
@@ -365,7 +365,8 @@ export function evaluate(opts: { facts: Facts; config: MonitorConfig; now: strin
   const environments = resolveEnvironments(facts, config, now)
   const stagingEnv = config.environments.find((e) => e.role === 'staging')!.key
   const prodEnv = config.environments.find((e) => e.role === 'production')!.key
-  const label = (k: StageKey) => config.glossary.stages.find((s) => s.key === k)?.label ?? k
+  const labels = new Map(stagesOf(config).map((s) => [s.key, s.label]))
+  const label = (k: StageKey) => labels.get(k)!
 
   for (const [key, pr] of facts.prs) {
     // 연결을 끊은 저장소의 PR은 보이지 않는다 (기록은 남겨 둔다)
@@ -380,7 +381,7 @@ export function evaluate(opts: { facts: Facts; config: MonitorConfig; now: strin
 
     const dev: Cell = open
       ? { stage: 'dev', status: 'run', text: '개발 중', sha: pr.headSha }
-      : { stage: 'dev', status: 'pass', text: '병합됨', sha: pr.mergeSha }
+      : { stage: 'dev', status: 'pass', text: '개발 완료', sha: pr.headSha }
     const ci: Cell = {
       stage: 'ci',
       status: ciStatus.status,
@@ -393,16 +394,18 @@ export function evaluate(opts: { facts: Facts; config: MonitorConfig; now: strin
       sha: pr.headSha,
     }
 
+    // main 병합: CI를 통과한 열린 PR은 여기서 병합을 기다린다
+    const merge: Cell = !open ? { stage: 'merge', status: 'pass', text: pr.mergeSha ? `병합 ${pr.mergeSha.slice(0, 7)}` : '병합됨', sha: pr.mergeSha }
+      : ciStatus.status === 'pass' ? { stage: 'merge', status: 'wait', text: '병합 대기', sha: null }
+      : NA('merge', '미병합')
+
     let staging: Cell
     let verify: Cell
     let production: Cell
     if (open) {
-      // CI를 통과한 열린 PR은 다음에 있는 배포 단계(staging, 없으면 운영)에서 병합을 기다린다
-      const mergeWait = ciStatus.status !== 'pass' ? null : !skip.has('staging') ? 'staging' : !skip.has('production') ? 'production' : null
-      const waitOr = (stage: StageKey): Cell => (mergeWait === stage ? { stage, status: 'wait', text: '병합 대기', sha: null } : NA(stage, '미병합'))
-      staging = waitOr('staging')
+      staging = NA('staging', '미병합')
       verify = NA('verify', '미병합')
-      production = waitOr('production')
+      production = NA('production', '미병합')
     } else {
       staging = skip.has('staging') ? NA('staging', `${label('staging')} 없음`) : envCell('staging', envOf(stagingEnv), pr, facts, label('staging'))
       production = skip.has('production') ? NA('production', `${label('production')} 없음`) : envCell('production', envOf(prodEnv), pr, facts, label('production'))
@@ -432,7 +435,7 @@ export function evaluate(opts: { facts: Facts; config: MonitorConfig; now: strin
       if (config.approval.enabled && verify.status !== 'pass' && verify.status !== 'na' && production.status === 'wait') production = NA('production', '승인 대기', production.sha)
     }
 
-    const cells: Cell[] = [dev, ci, staging, verify, production]
+    const cells: Cell[] = [dev, ci, merge, staging, verify, production]
     // 배포 단계가 하나도 없는 저장소에서도 열린 PR은 끝난 것이 아니다
     const judgedOverall = overallFromCells(cells)
     const overall = open && judgedOverall === 'done' ? 'wait' : judgedOverall

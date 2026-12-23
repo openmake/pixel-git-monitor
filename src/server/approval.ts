@@ -2,7 +2,7 @@
 // 서버는 요청의 SHA가 서명된 관측으로 확인된 현재 설치 SHA와 같을 때만 기록한다 (오래된 화면에서 누른 승인을 막는다).
 // 세션은 DB에 저장해 재시작 뒤에도 유지되고, 쿠키(HttpOnly·SameSite=Strict, HTTPS면 Secure)
 // + CSRF 토큰 + Origin·Host 검사로 다른 사이트에서 대신 누르는 것을 막는다.
-import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import express, { type Request, type Response } from 'express'
 import type { ApprovalRecord, ApprovalStatus } from '../shared/types'
 import type { MonitorConfig } from './config'
@@ -35,6 +35,9 @@ export async function verifyPassword(password: string, stored: string): Promise<
   const expected = Buffer.from(hashHex, 'hex')
   return expected.length === actual.length && timingSafeEqual(actual, expected)
 }
+
+/** 세션에 묶어 둘 비밀번호 해시의 지문 */
+const credentialOf = (passwordHash: string) => createHash('sha256').update(passwordHash).digest('hex')
 
 function cookieValue(header: string | undefined, name: string): string | null {
   for (const part of (header ?? '').split(';')) {
@@ -91,8 +94,9 @@ export function createApprovalDesk(deps: ApprovalDeps): ApprovalDesk {
     if (!id) return null
     const s = store.getSession(id)
     if (!s) return null
-    // 만료됐거나 설정에서 지운 계정의 세션은 끊는다
-    if (s.expiresAt <= now().getTime() || !config.approval.approvers.some((a) => a.name === s.actor)) {
+    // 만료됐거나, 계정이 지워졌거나, 비밀번호가 바뀐 세션은 끊는다
+    const approver = config.approval.approvers.find((a) => a.name === s.actor)
+    if (s.expiresAt <= now().getTime() || !approver || s.credential !== credentialOf(approver.passwordHash)) {
       store.deleteSession(id)
       return null
     }
@@ -163,16 +167,16 @@ export function createApprovalDesk(deps: ApprovalDeps): ApprovalDesk {
     const recent = (failures.get(limiterKey) ?? []).filter((x) => t - x < FAIL_WINDOW_MS)
     if (recent.length >= FAIL_LIMIT) return void res.status(429).json({ error: '로그인 시도가 너무 많습니다. 잠시 후 다시 시도하세요.' })
 
+    // 비밀번호 확인(비동기) 전에 실패로 먼저 세어 둔다. 확인 뒤에 세면 동시에 보낸 요청이 잠금을 지나친다.
+    // 성공하면 아래에서 지운다.
+    failures.set(limiterKey, [...recent, t])
     const approver = config.approval.approvers.find((a) => a.name === name)
     // 없는 이름도 같은 시간이 걸리게 한다
     const ok = await verifyPassword(password, approver?.passwordHash ?? DUMMY_HASH) && !!approver
-    if (!ok) {
-      failures.set(limiterKey, [...recent, t])
-      return void res.status(401).json({ error: '이름 또는 비밀번호가 틀렸습니다' })
-    }
+    if (!ok) return void res.status(401).json({ error: '이름 또는 비밀번호가 틀렸습니다' })
     failures.delete(limiterKey)
     const id = randomBytes(32).toString('base64url')
-    const session: SessionRecord = { id, actor: approver!.name, csrf: randomBytes(24).toString('base64url'), expiresAt: t + SESSION_MS }
+    const session: SessionRecord = { id, actor: approver!.name, csrf: randomBytes(24).toString('base64url'), expiresAt: t + SESSION_MS, credential: credentialOf(approver!.passwordHash) }
     store.saveSession(session)
     store.deleteExpiredSessions(t)
     res.setHeader('Set-Cookie', `${COOKIE}=${id}; HttpOnly; SameSite=Strict; Path=/api; Max-Age=${SESSION_MS / 1000}${cookieFlags(req)}`)

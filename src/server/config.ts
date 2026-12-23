@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { EnvRole, StageKey } from '../shared/types'
+import { STAGE_KEYS, type EnvRole, type StageKey } from '../shared/types'
 
 export interface EnvironmentConfig {
   key: string
@@ -155,6 +155,13 @@ export function validateConfig(raw: unknown): MonitorConfig {
 
 export function envByRole(config: MonitorConfig, role: EnvRole): EnvironmentConfig {
   return config.environments.find((e) => e.role === role)!
+}
+
+const STAGE_LABEL: Record<StageKey, string> = { dev: '개발', ci: 'CI 검사', merge: 'main 병합', staging: 'Staging', verify: '검증', production: '운영' }
+
+/** 화면에 보일 단계 전체를 라인 순서대로. 설정에 이름이 없는 단계(예전 설정 파일)는 기본 이름을 쓴다 */
+export function stagesOf(config: MonitorConfig): { key: StageKey; label: string }[] {
+  return STAGE_KEYS.map((key) => ({ key, label: config.glossary.stages.find((s) => s.key === key)?.label ?? STAGE_LABEL[key] }))
 }
 
 /** 저장소별 설정 (키 대소문자 무시) */

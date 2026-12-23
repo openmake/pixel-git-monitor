@@ -2,13 +2,14 @@
 // 검증 실패는 이유와 함께 기록되어 화면의 경비원이 막아 낸 봉투로 보인다 (비밀값·본문은 남기지 않는다).
 import express, { type Request, type Response } from 'express'
 import { createHash } from 'node:crypto'
-import type { ObservationSubmission, SecurityStatus } from '../shared/types'
+import type { ObservationSubmission, SecurityStatus, WorkSubmission } from '../shared/types'
 import {
   HEADER_GITHUB_SIGNATURE, HEADER_KEY_ID, HEADER_SIGNATURE, HEADER_TIMESTAMP,
   hmacSha256Hex, signatureMatches,
 } from '../shared/sign'
 import type { MonitorConfig } from './config'
 import type { Store } from './db'
+import { saveWork } from './work'
 import { createRateLimiter, type RateLimiter } from './rateLimit'
 
 const BODY_LIMIT = '64kb'
@@ -67,6 +68,20 @@ export function validateObservation(raw: unknown): ObservationSubmission | strin
   return b as unknown as ObservationSubmission
 }
 
+export function validateWork(raw: Record<string, unknown>): WorkSubmission | string {
+  const onlyKeys = (o: object, keys: string[]) => Object.keys(o).every((k) => keys.includes(k))
+  const isCount = (n: unknown) => Number.isSafeInteger(n) && (n as number) >= 0
+  if (!Number.isSafeInteger(raw.seq) || (raw.seq as number) <= 0) return 'seq는 양의 정수여야 함'
+  if (typeof raw.env !== 'string' || typeof raw.repo !== 'string') return 'env·repo 필수'
+  if (!isIsoDate(raw.observed_at)) return 'observed_at 형식 오류'
+  const valid = onlyKeys(raw, ['kind', 'seq', 'env', 'repo', 'branches', 'observed_at'])
+    && Array.isArray(raw.branches) && raw.branches.length <= 50
+    && raw.branches.every((b) => b && typeof b === 'object' && onlyKeys(b, ['name', 'sha', 'committed_at', 'unpushed', 'changed'])
+      && typeof b.name === 'string' && b.name.length > 0 && b.name.length <= 250
+      && typeof b.sha === 'string' && SHA.test(b.sha) && isIsoDate(b.committed_at) && isCount(b.unpushed) && isCount(b.changed))
+  return valid ? raw as unknown as WorkSubmission : '로컬 작업 형식 오류'
+}
+
 export function createIngestRouter(deps: IngestDeps): express.Router {
   const { config, store, security, now } = deps
   const secretOf = deps.secret ?? ((name: string) => process.env[name])
@@ -116,7 +131,8 @@ export function createIngestRouter(deps: IngestDeps): express.Router {
     } catch {
       return reject(res, 'agent', keyId, 400, 'JSON 아님')
     }
-    const sub = validateObservation(parsed)
+    const isWork = !!parsed && (parsed as { kind?: unknown }).kind === 'work'
+    const sub = isWork ? validateWork(parsed as Record<string, unknown>) : validateObservation(parsed)
     if (typeof sub === 'string') return reject(res, 'agent', keyId, 400, sub)
     if (sub.env !== key.env) return reject(res, 'agent', keyId, 403, `이 키는 ${key.env} 환경만 보고할 수 있음`)
     if (!config.repos.includes(sub.repo)) return reject(res, 'agent', keyId, 403, '감시 대상이 아닌 저장소')
@@ -128,6 +144,12 @@ export function createIngestRouter(deps: IngestDeps): express.Router {
     const at = now().toISOString()
     // 에이전트 시계를 그대로 믿지 않는다: 관측 시각이 미래면 수신 시각으로 둔다
     const observedAt = Date.parse(sub.observed_at) > now().getTime() ? at : new Date(sub.observed_at).toISOString()
+    if (sub.kind === 'work') {
+      saveWork(store, sub, observedAt)
+      store.setMeta(seqKey, String(sub.seq))
+      security.record({ at, channel: 'agent', ok: true, keyId: key.keyId, reason: `${sub.env} 로컬 작업 ${sub.branches.length}건` })
+      return void res.status(202).json({ ok: true })
+    }
     // seq 검사는 getMeta → insert → setMeta 순서다. 이 핸들러는 동기라
     // 검사와 기록 사이에 다른 요청이 끼어들 수 없지만, 혹시 같은 seq가
     // 두 번 들어와도 dedupKey(obs:key:seq)가 두 번째 저장을 막는다.

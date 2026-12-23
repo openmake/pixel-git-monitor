@@ -34,6 +34,8 @@ export interface SessionRecord {
   actor: string
   csrf: string
   expiresAt: number
+  /** 로그인 때 쓴 비밀번호 해시의 지문. 비밀번호가 바뀌면 달라져 세션이 끊긴다 */
+  credential: string
 }
 
 export interface Store {
@@ -82,7 +84,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
   actor TEXT NOT NULL,
   csrf TEXT NOT NULL,
-  expires_at INTEGER NOT NULL
+  expires_at INTEGER NOT NULL,
+  credential TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS sessions_expires ON sessions (expires_at);
 `
@@ -151,6 +154,8 @@ export function openStore(dataDir: string): Store {
   db.exec(SCHEMA)
   // 기존 DB에는 partial 컬럼이 없을 수 있다 — 있으면 무시한다
   try { db.exec('ALTER TABLE collection_runs ADD COLUMN partial TEXT') } catch { /* 이미 있음 */ }
+  // 예전 세션은 지문이 비어 있어 한 번 다시 로그인하게 된다
+  try { db.exec("ALTER TABLE sessions ADD COLUMN credential TEXT NOT NULL DEFAULT ''") } catch { /* 이미 있음 */ }
   if (dataDir !== ':memory:') {
     // 세션 토큰이 담긴 DB와 WAL·SHM 파일도 소유자만 읽게 한다.
     // index.ts의 enforceSecretFileMode와 같은 취지이나, db.ts가 index.ts를
@@ -200,11 +205,11 @@ export function openStore(dataDir: string): Store {
       return Number(res.changes)
     },
     saveSession(s) {
-      db.prepare('INSERT INTO sessions (id, actor, csrf, expires_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET actor = excluded.actor, csrf = excluded.csrf, expires_at = excluded.expires_at').run(s.id, s.actor, s.csrf, s.expiresAt)
+      db.prepare('INSERT INTO sessions (id, actor, csrf, expires_at, credential) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET actor = excluded.actor, csrf = excluded.csrf, expires_at = excluded.expires_at, credential = excluded.credential').run(s.id, s.actor, s.csrf, s.expiresAt, s.credential)
     },
     getSession(id) {
-      const row = db.prepare('SELECT id, actor, csrf, expires_at FROM sessions WHERE id = ?').get(id) as { id: string; actor: string; csrf: string; expires_at: number } | undefined
-      return row ? { id: row.id, actor: row.actor, csrf: row.csrf, expiresAt: row.expires_at } : null
+      const row = db.prepare('SELECT id, actor, csrf, expires_at, credential FROM sessions WHERE id = ?').get(id) as { id: string; actor: string; csrf: string; expires_at: number; credential: string } | undefined
+      return row ? { id: row.id, actor: row.actor, csrf: row.csrf, expiresAt: row.expires_at, credential: row.credential } : null
     },
     deleteSession(id) {
       db.prepare('DELETE FROM sessions WHERE id = ?').run(id)

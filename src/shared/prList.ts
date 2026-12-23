@@ -32,6 +32,25 @@ export function splitPrListRows(
   return { shown, openTotal: open.length, mergedTotal: merged.length, doneTotal: done.length }
 }
 
+/** 저장소 하나의 PR 요약 */
+export interface RepoPrSummary {
+  repo: string
+  open: number
+  merged: number
+  /** 이 저장소 PR의 가장 최근 활동 시각. PR이 없으면 null */
+  lastActivityAt: string | null
+}
+
+/** 감시 중인 저장소마다 PR을 센다. 열린 PR이 없는 저장소도 빠뜨리지 않는다 (repos 순서 유지) */
+export function summarizeRepos(rows: readonly MatrixRow[], repos: readonly string[]): RepoPrSummary[] {
+  return repos.map((repo) => {
+    const own = rows.filter((r) => r.repo === repo)
+    const open = own.filter((r) => r.open).length
+    const lastActivityAt = own.reduce<string | null>((a, r) => (r.lastActivityAt && (!a || r.lastActivityAt > a) ? r.lastActivityAt : a), null)
+    return { repo, open, merged: own.length - open, lastActivityAt }
+  })
+}
+
 /** 화면에 쓸 짧은 저장소 이름. 소유자만 다른 같은 이름이 있으면 owner/repo로 구분한다 */
 export function repoLabel(repo: string, all: readonly string[]): string {
   const name = (r: string) => r.slice(r.indexOf('/') + 1)

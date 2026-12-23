@@ -54,6 +54,7 @@ export function machine(accent: string, variant: number): Sprite {
     if (variant === 2) { p.rect(36, 29, 9, 8, PAL.steelDark); for (let i = 0; i < 3; i++) p.rect(37, 30 + i * 2, 7, 1, PAL.steel) }
     if (variant === 3) { p.rect(37, 29, 7, 8, PAL.paper); p.rect(38, 31, 5, 1, PAL.gray); p.rect(38, 33, 4, 1, PAL.gray) }
     if (variant === 4) { p.rect(36, 30, 9, 6, PAL.cardboard); p.rect(40, 30, 1, 6, PAL.tape) }
+    if (variant === 5) { p.rect(38, 29, 1, 8, PAL.steelLight); p.rect(42, 29, 1, 3, '#b48ae8'); p.rect(39, 32, 3, 1, '#b48ae8') } // 가지가 본선에 합쳐지는 표시
     // 경고 줄무늬 받침
     for (let x = 0; x < 48; x += 4) p.rect(x, 52, 2, 4, PAL.yellow)
     for (let x = 2; x < 48; x += 4) p.rect(x, 52, 2, 4, '#2a2433')
@@ -63,7 +64,7 @@ export function machine(accent: string, variant: number): Sprite {
   }))
 }
 
-/** 지붕 장치 (윗면 x 19~35 빈자리. 드론이 내려앉는 Staging·운영은 x 24~35): 개발=프레스 램, CI=검사 렌즈, Staging=톱니, 검증=도장, 운영=바코드 라벨 */
+/** 지붕 장치 (윗면 x 19~35 빈자리. 드론이 내려앉는 Staging·운영은 x 24~35): 개발=프레스 램, CI=검사 렌즈, Staging=톱니, 검증=도장, 운영=바코드 라벨, main 병합=합류관 */
 function machineCrown(p: Painter, variant: number) {
   switch (variant) {
     case 0: // 프레스: 가로대 + 피스톤
@@ -101,6 +102,14 @@ function machineCrown(p: Painter, variant: number) {
       p.rect(34, 0, 1, 4, PAL.steelLight)
       p.rect(24, 3, 12, 7, PAL.paper)
       for (const x of [25, 27, 28, 30, 32, 33]) p.rect(x, 4, 1, 5, '#2a2433')
+      break
+    case 5: // 합류관: 두 갈래가 하나로
+      p.rect(21, 0, 3, 5, '#b48ae8')
+      p.rect(29, 0, 3, 5, '#b48ae8')
+      p.rect(21, 4, 11, 3, '#b48ae8')
+      p.rect(25, 6, 3, 5, '#b48ae8')
+      p.rect(21, 0, 1, 5, '#d6bcf5')
+      p.rect(29, 0, 1, 5, '#d6bcf5')
       break
   }
 }
@@ -369,8 +378,8 @@ export function prBox(status: CellStatus): Sprite {
   }))
 }
 
-/** 도구: 망치·돋보기·렌치·도장·스캐너 */
-export function tool(kind: 'hammer' | 'magnifier' | 'wrench' | 'stamp' | 'scanner'): Sprite {
+/** 도구: 망치·돋보기·렌치·도장·스캐너·갈래(병합) */
+export function tool(kind: 'hammer' | 'magnifier' | 'wrench' | 'stamp' | 'scanner' | 'fork'): Sprite {
   return cached(`tool:${kind}`, () => sprite(7, 7, (p) => {
     switch (kind) {
       case 'hammer':
@@ -397,6 +406,10 @@ export function tool(kind: 'hammer' | 'magnifier' | 'wrench' | 'stamp' | 'scanne
         p.rect(0, 0, 6, 3, '#3a3a48')
         p.rect(4, 3, 2, 4, '#3a3a48')
         p.px(0, 1, PAL.red)
+        break
+      case 'fork':
+        p.rect(1, 0, 1, 3, '#b48ae8'); p.rect(5, 0, 1, 3, '#b48ae8'); p.rect(1, 3, 5, 1, '#b48ae8')
+        p.rect(3, 4, 1, 3, PAL.steel)
         break
     }
   }))

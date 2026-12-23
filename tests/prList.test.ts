@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { repoLabel, splitPrListRows } from '../src/shared/prList'
+import { repoLabel, splitPrListRows, summarizeRepos } from '../src/shared/prList'
 import type { MatrixRow, Overall } from '../src/shared/types'
 
 const row = (number: number, open: boolean, overall: Overall): MatrixRow => ({
@@ -68,5 +68,23 @@ describe('저장소 이름표', () => {
     expect(repoLabel('acme/web', ['acme/web', 'acme/api'])).toBe('web')
     expect(repoLabel('acme/web', ['acme/web', 'other/Web'])).toBe('acme/web')
     expect(repoLabel('acme/web', [])).toBe('web')
+  })
+})
+
+describe('summarizeRepos', () => {
+  it('열린 PR이 없거나 PR이 아예 없는 저장소도 순서대로 보여준다', () => {
+    const at = (r: MatrixRow, repo: string, lastActivityAt: string | null): MatrixRow => ({ ...r, repo, lastActivityAt })
+    const rows = [
+      at(row(1, true, 'wait'), 'o/a', '2026-01-01T00:00:00Z'),
+      at(row(2, false, 'done'), 'o/b', '2026-01-02T00:00:00Z'),
+      at(row(3, false, 'done'), 'o/b', '2026-01-03T00:00:00Z'),
+      at(row(4, false, 'done'), 'o/b', null),
+      at(row(5, true, 'wait'), 'o/removed', null),
+    ]
+    expect(summarizeRepos(rows, ['o/a', 'o/b', 'o/c'])).toEqual([
+      { repo: 'o/a', open: 1, merged: 0, lastActivityAt: '2026-01-01T00:00:00Z' },
+      { repo: 'o/b', open: 0, merged: 3, lastActivityAt: '2026-01-03T00:00:00Z' },
+      { repo: 'o/c', open: 0, merged: 0, lastActivityAt: null },
+    ])
   })
 })

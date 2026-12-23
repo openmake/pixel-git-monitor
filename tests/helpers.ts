@@ -32,7 +32,7 @@ export function testConfig(extra: Partial<MonitorConfig> = {}): MonitorConfig {
     ui: { refreshSeconds: 30 },
     glossary: {
       stages: [
-        { key: 'dev', label: '개발' }, { key: 'ci', label: 'CI' }, { key: 'staging', label: 'Staging' },
+        { key: 'dev', label: '개발' }, { key: 'ci', label: 'CI' }, { key: 'merge', label: 'main 병합' }, { key: 'staging', label: 'Staging' },
         { key: 'verify', label: '사람 확인' }, { key: 'production', label: '운영' },
       ],
       cell: {},
