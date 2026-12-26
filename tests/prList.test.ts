@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { repoLabel, splitPrListRows, summarizeRepos } from '../src/shared/prList'
+import { filterPrRows, isFiltering, sortByOldest, repoLabel, splitPrListRows, summarizeRepos } from '../src/shared/prList'
 import type { MatrixRow, Overall } from '../src/shared/types'
 
 const row = (number: number, open: boolean, overall: Overall): MatrixRow => ({
@@ -86,5 +86,39 @@ describe('summarizeRepos', () => {
       { repo: 'o/b', open: 0, merged: 3, lastActivityAt: '2026-01-03T00:00:00Z' },
       { repo: 'o/c', open: 0, merged: 0, lastActivityAt: null },
     ])
+  })
+})
+
+describe('PR 거르기', () => {
+  const base = { repo: 'o/app', author: 'kim', branch: 'feat/x', title: 'Add login', overall: 'wait', open: true, lastActivityAt: null }
+  const make = (number: number, over: Record<string, unknown> = {}) => ({ ...base, number, ...over }) as unknown as MatrixRow
+  const rows = [
+    make(1, { overall: 'fail', open: false, lastActivityAt: '2026-01-03T00:00:00Z' }),
+    make(2, { title: 'Fix Login bug', author: 'lee', lastActivityAt: '2026-01-01T00:00:00Z' }),
+    make(12, { repo: 'o/web', overall: 'done', open: false }),
+  ]
+  const ids = (list: MatrixRow[]) => list.map((r) => r.number)
+  const none = { status: null, repo: null, query: '' }
+
+  it('조건이 없으면 모두 남기고, 빈칸 검색어는 거르는 것으로 보지 않는다', () => {
+    expect(ids(filterPrRows(rows, none))).toEqual([1, 2, 12])
+    expect(isFiltering({ ...none, query: '  ' })).toBe(false)
+    expect(ids(filterPrRows(rows, { ...none, query: '  ' }))).toEqual([1, 2, 12])
+  })
+
+  it('상태로 거르면 병합된 PR도 찾는다', () => {
+    expect(ids(filterPrRows(rows, { ...none, status: 'fail' }))).toEqual([1])
+    expect(ids(filterPrRows(rows, { ...none, status: 'done' }))).toEqual([12])
+  })
+
+  it('번호·제목·작성자를 대소문자 없이 찾고, 여러 단어와 조건은 모두 맞아야 한다', () => {
+    expect(ids(filterPrRows(rows, { ...none, query: '#12' }))).toEqual([12])
+    expect(ids(filterPrRows(rows, { ...none, query: 'LOGIN @lee' }))).toEqual([2])
+    expect(ids(filterPrRows(rows, { status: 'wait', repo: 'o/web', query: '' }))).toEqual([])
+  })
+
+  it('오래 멈춘 순은 시각을 모르는 행을 맨 뒤에 두고 원본을 바꾸지 않는다', () => {
+    expect(ids(sortByOldest(rows))).toEqual([2, 1, 12])
+    expect(ids(rows)).toEqual([1, 2, 12])
   })
 })

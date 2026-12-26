@@ -248,6 +248,8 @@ npm run build && npm start
 - **Pixel factory canvas**: drawn at a native 512×288 resolution and scaled only by integer factors of device pixels, so dots stay the same size. All sprites (characters, machines, props) are drawn in code with no external assets (`src/web/pixel/`). The look is inspired by the 3/4 top-down office style of pixel-agents.
 - **Mobile**: when the screen is narrower than 573px, the canvas stays at 1× and scrolls sideways, automatically scrolling to a station with a problem. Tapping a box pins its PR details. The PR table turns into cards (title + 6 stage chips) and touch targets are at least 44px.
 - **Ordering**: counters and the PR table show what needs attention first (failed → unknown → awaiting verification → in progress → done). Completed PRs are collapsed.
+- **Filters**: click a status count to list only those PRs, including merged ones. You can also search by number, title or author, sort by longest idle, and pick a repository when several are connected.
+- **Fold the factory**: folding leaves a six-step summary. Narrow screens start folded, and the choice is remembered in the browser.
 - **Accessibility**: text colors meet WCAG AA (4.5:1) on the dark background. Canvas content is also provided as a screen-reader summary (`aria-live`). Respects `prefers-reduced-motion`.
 - **Language**: English and Korean. Server messages (verdicts, rejection reasons, errors) are translated on screen, and a test checks that every on-screen string has an English version (`src/shared/i18n.ts`).
 - **Font**: [Galmuri](https://github.com/quiple/galmuri) (SIL Open Font License 1.1, `src/web/public/fonts/Galmuri-OFL.txt`).

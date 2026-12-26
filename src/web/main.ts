@@ -1,7 +1,7 @@
 import type { ApprovalStatus, CollectionStatus, EnvStatus, LocalWork, MatrixResponse, MatrixRow, MetaResponse, Overall, ReposResponse, SecurityStatus, StageKey } from '../shared/types'
 import { createScene, H, stageCenterX, W, type PersonInfo, type Scene } from './factory'
 import { detectLang, getLang, overallName, setLang, stageName, t, trServer, type Lang } from '../shared/i18n'
-import { repoLabel, splitPrListRows, summarizeRepos } from '../shared/prList'
+import { filterPrRows, isFiltering, matchesQuery, repoLabel, sortByOldest, splitPrListRows, summarizeRepos, type PrFilter } from '../shared/prList'
 
 // ---- 화면 언어 (영어·한국어) ----
 const LANG_KEY = 'px-lang'
@@ -11,7 +11,11 @@ document.documentElement.lang = getLang()
 /** 정적 화면(index.html)의 data-i18n 문구를 바꾼다 */
 function applyStaticText() {
   document.querySelectorAll<HTMLElement>('[data-i18n]').forEach((el) => { el.textContent = t(el.dataset['i18n']!) })
-  document.querySelectorAll<HTMLElement>('[data-i18n-label]').forEach((el) => el.setAttribute('aria-label', t(el.dataset['i18nLabel']!)))
+  document.querySelectorAll<HTMLElement>('[data-i18n-label]').forEach((el) => {
+    const text = t(el.dataset['i18nLabel']!)
+    el.setAttribute('aria-label', text)
+    if (el instanceof HTMLInputElement) el.placeholder = text
+  })
   const btn = document.getElementById('langBtn')
   if (btn) {
     const next: Lang = getLang() === 'en' ? 'ko' : 'en'
@@ -58,6 +62,53 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
 
 function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
+}
+
+const shownHtml = new WeakMap<HTMLElement, string>()
+/**
+ * 내용이 바뀐 때만 다시 그리고, 키보드 포커스는 같은 항목에 되돌린다.
+ * 항목은 id → data-key → href 순서로 알아본다. 다시 그렸으면 true.
+ */
+function setHtml(el: HTMLElement, html: string): boolean {
+  if (shownHtml.get(el) === html) return false
+  const a = el.contains(document.activeElement) ? document.activeElement as HTMLElement : null
+  const same = a && ['id', 'data-key', 'href'].map((name) => [name, a.getAttribute(name)] as const).find(([, v]) => v)
+  el.innerHTML = html
+  shownHtml.set(el, html)
+  if (same) Array.from(el.querySelectorAll<HTMLElement>(`[${same[0]}]`)).find((x) => x.getAttribute(same[0]) === same[1])?.focus({ preventScroll: true })
+  return true
+}
+
+// ---- 로그인 폼 (승인 데스크·저장소 연결·조회 로그인이 같이 쓴다) ----
+
+const loginFormHtml = (id: string, cls = '') => `<form class="approval-login${cls}" id="${id}">
+    <input name="name" autocomplete="username" placeholder="${t('승인자 이름')}" required aria-label="${t('승인자 이름')}">
+    <input name="password" type="password" autocomplete="current-password" placeholder="${t('비밀번호')}" required aria-label="${t('비밀번호')}">
+    <button type="submit">${t('로그인')}</button>
+  </form>`
+
+function bindLogin(id: string, onDone: () => void | Promise<void>, onError: (message: string) => void) {
+  const form = document.getElementById(id) as HTMLFormElement | null
+  let busy = false
+  form?.addEventListener('submit', async (ev) => {
+    ev.preventDefault()
+    if (busy) return
+    busy = true
+    const f = new FormData(form)
+    try {
+      await fetchJson('/api/approval/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: f.get('name'), password: f.get('password') }),
+      })
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      await onDone()
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err))
+    } finally {
+      busy = false
+    }
+  })
 }
 
 /** 저장소 이름표에 쓸 짧은 이름 */
@@ -107,12 +158,50 @@ function fitCanvas() {
 fitCanvas()
 window.addEventListener('resize', fitCanvas)
 
+// ---- 공장 접기: 접으면 단계 요약만 보인다. 좁은 화면은 접힌 채로 시작한다 ----
+const FOLD_KEY = 'px-factory'
+const factoryView = document.getElementById('factoryView') as HTMLElement
+const stageStrip = document.getElementById('stageStrip') as HTMLElement
+const foldBtn = document.getElementById('foldBtn') as HTMLButtonElement
+let factoryFolded = false
+function storedFold(): string | null { try { return localStorage.getItem(FOLD_KEY) } catch { return null } }
+function setFold(folded: boolean) {
+  factoryFolded = folded
+  factoryView.hidden = folded
+  stageStrip.hidden = !folded
+  foldBtn.setAttribute('aria-expanded', String(!folded))
+  foldBtn.textContent = folded ? t('공장 펼치기 ▾') : t('공장 접기 ▴')
+  if (!folded) fitCanvas()
+}
+setFold((storedFold() ?? (window.matchMedia('(max-width: 640px)').matches ? 'folded' : 'open')) === 'folded')
+foldBtn.addEventListener('click', () => {
+  setFold(!factoryFolded)
+  try { localStorage.setItem(FOLD_KEY, factoryFolded ? 'folded' : 'open') } catch { /* 저장 못 해도 이번 화면은 바꾼다 */ }
+  if (latest) focusStage(latest)
+})
+
+function renderStageStrip(d: MatrixResponse) {
+  setHtml(stageStrip, d.factory.stages.map((s) => {
+    // 첫 칸은 열린 PR 전체다. CI·병합 칸의 PR도 들어 있으므로 '개발' 대신 '열림'이라고 쓴다
+    const n = s.key === 'dev' ? s.runCount : s.count
+    const cls = s.failCount ? 'fail' : s.unknownCount ? 'unknown' : s.runCount ? 'run' : n ? 'wait' : 'na'
+    // 일부만 그 상태면 '실패 1/전체 8'처럼 나눠 써서 모두 실패한 것으로 보이지 않게 한다
+    const part = s.failCount || s.unknownCount || s.runCount || n
+    return `<li class="${cls}"><span class="strip-name">${esc(s.key === 'dev' ? t('열림') : STAGE_SHORT[s.key] ?? s.key)}</span><b><span aria-hidden="true">${STATUS_ICON[cls]}</span> ${part < n ? `${part}/${n}` : n}</b></li>`
+  }).join(''))
+}
+
 /** 모바일에서 손댈 곳이 있는 스테이션이 화면 가운데 오도록 */
 let autoScrolled = ''
 function scrollToStage(stage: string | null) {
   if (!floor.classList.contains('scrolls') || !stage || autoScrolled === stage) return
+  if (factoryFolded) return
   autoScrolled = stage
   floor.scrollTo({ left: stageCenterX(stage) * scale - floor.clientWidth / 2, behavior: reducedMotion ? 'auto' : 'smooth' })
+}
+
+function focusStage(d: MatrixResponse) {
+  scrollToStage(d.rows.find((r) => r.overall === 'fail')?.station ?? d.rows.find((r) => r.station === 'verify')?.station ?? null)
 }
 
 function logicalPoint(ev: MouseEvent): { x: number; y: number } {
@@ -120,10 +209,8 @@ function logicalPoint(ev: MouseEvent): { x: number; y: number } {
   return { x: ((ev.clientX - rect.left) / rect.width) * W, y: ((ev.clientY - rect.top) / rect.height) * H }
 }
 
-function showTooltip(ev: MouseEvent, row: MatrixRow, pinned: boolean) {
-  const cell = row.cells.find((c) => c.stage === row.station)
-  tooltip.innerHTML = `<b>${esc(repoName(row.repo))} #${row.number}</b> ${esc(row.title)}<br><span class="dim">@${esc(row.author)}</span> · ${esc(cell ? trServer(cell.text) : overallName(row.overall, row.overallText))}`
-    + (pinned && row.url ? `<br><a href="${esc(row.url)}" target="_blank" rel="noopener">${t('GitHub에서 열기 →')}</a>` : '')
+function placeTooltip(ev: MouseEvent, html: string, pinned: boolean) {
+  tooltip.innerHTML = html
   tooltip.classList.toggle('pinned', pinned)
   const fr = floor.getBoundingClientRect()
   const x = ev.clientX - fr.left + floor.scrollLeft
@@ -133,15 +220,19 @@ function showTooltip(ev: MouseEvent, row: MatrixRow, pinned: boolean) {
   tooltip.hidden = false
 }
 
+/** 지금 머문 단계의 판정 문구. 끝난 PR은 전체 상태 이름 */
+function nowText(row: MatrixRow): string {
+  const cell = row.cells.find((c) => c.stage === row.station)
+  return cell ? trServer(cell.text) : overallName(row.overall, row.overallText)
+}
+
+function showTooltip(ev: MouseEvent, row: MatrixRow, pinned: boolean) {
+  placeTooltip(ev, `<b>${esc(repoName(row.repo))} #${row.number}</b> ${esc(row.title)}<br><span class="dim">@${esc(row.author)}</span> · ${esc(nowText(row))}`
+    + (pinned && row.url ? `<br><a href="${esc(row.url)}" target="_blank" rel="noopener">${t('GitHub에서 열기 →')}</a>` : ''), pinned)
+}
+
 function showPersonTooltip(ev: MouseEvent, p: PersonInfo, pinned: boolean) {
-  tooltip.innerHTML = `<b>${esc(p.title)}</b><br>${esc(p.role)}<br><span class="dim">${esc(p.status)}</span>`
-  tooltip.classList.toggle('pinned', pinned)
-  const fr = floor.getBoundingClientRect()
-  const x = ev.clientX - fr.left + floor.scrollLeft
-  const maxX = floor.scrollLeft + floor.clientWidth - Math.min(320, floor.clientWidth - 16) - 8
-  tooltip.style.left = `${Math.max(floor.scrollLeft + 8, Math.min(x + 12, maxX))}px`
-  tooltip.style.top = `${ev.clientY - fr.top + 12}px`
-  tooltip.hidden = false
+  placeTooltip(ev, `<b>${esc(p.title)}</b><br>${esc(p.role)}<br><span class="dim">${esc(p.status)}</span>`, pinned)
 }
 
 let lastPointer = 'mouse'
@@ -179,6 +270,7 @@ const prRowId = (row: MatrixRow) => `pr-${row.repo.replace(/[^A-Za-z0-9_-]/g, '-
 
 function attentionItems(d: MatrixResponse): Attention[] {
   const items: Attention[] = []
+  if (!d.collection.length) items.push({ cls: 'wait', text: t('감시할 저장소를 연결하세요'), href: '#repoPanel' })
   const fails = d.rows.filter((r) => r.overall === 'fail')
   if (fails.length) items.push({ cls: 'fail', text: t('✕ 실패 {n}건 · {repo} #{num} {title}', { n: fails.length, repo: repoName(fails[0]!.repo), num: fails[0]!.number, title: fails[0]!.title }), href: `#${prRowId(fails[0]!)}` })
 
@@ -213,11 +305,11 @@ function attentionItems(d: MatrixResponse): Attention[] {
 }
 
 function renderAttention(el: HTMLElement, items: Attention[]) {
-  el.innerHTML = items.length
+  setHtml(el, items.length
     ? `<span class="attn-title">${t('지금 볼 곳')}</span>${items.map((i) => i.href
       ? `<a class="attn ${i.cls}" href="${i.href}">${esc(i.text)}</a>`
       : `<span class="attn ${i.cls}">${esc(i.text)}</span>`).join('')}`
-    : `<span class="attn ok">${t('✓ 지금 손댈 곳이 없습니다')}</span>`
+    : `<span class="attn ok">${t('✓ 지금 손댈 곳이 없습니다')}</span>`)
 }
 
 // ---- PR 목록 렌더링 ----
@@ -225,9 +317,58 @@ function renderAttention(el: HTMLElement, items: Attention[]) {
 const OVERALL_ORDER: Overall[] = ['fail', 'unknown', 'wait', 'run', 'done']
 let showDone = false
 let showMerged = false
-let lastListHtml = ''
+const filter: PrFilter = { status: null, repo: null, query: '' }
+let sortBy: 'urgent' | 'oldest' = 'urgent'
+/** 거른 결과를 한 번에 그리는 최대 행 수 */
+const FILTER_LIMIT = 100
+const filterNote = document.getElementById('filterNote') as HTMLElement
+const searchBox = document.getElementById('prSearch') as HTMLInputElement
+const sortBox = document.getElementById('prSort') as HTMLSelectElement
+
+/** 필터·정렬이 바뀌면 서버를 기다리지 않고 목록 쪽만 다시 그린다 */
+function renderFlow() {
+  if (!latest) return
+  renderCounters(document.getElementById('counters')!, latest.counts)
+  renderRepoSummary(document.getElementById('repoSummary')!, latest)
+  renderPRList(document.getElementById('prList')!, latest.rows, latest.work ?? [])
+}
+function clearFilter() {
+  Object.assign(filter, { status: null, repo: null, query: '' })
+  searchBox.value = ''
+}
+
+searchBox.addEventListener('input', () => { filter.query = searchBox.value; renderFlow() })
+sortBox.addEventListener('change', () => { sortBy = sortBox.value === 'oldest' ? 'oldest' : 'urgent'; renderFlow() })
+document.getElementById('filterReset')!.addEventListener('click', () => { clearFilter(); renderFlow(); searchBox.focus() })
+document.getElementById('counters')!.addEventListener('click', (ev) => {
+  const key = (ev.target as Element).closest<HTMLElement>('[data-key]')?.dataset['key'] as Overall | undefined
+  if (!key) return
+  filter.status = filter.status === key ? null : key
+  renderFlow()
+})
+document.getElementById('repoSummary')!.addEventListener('click', (ev) => {
+  const key = (ev.target as Element).closest<HTMLElement>('[data-key]')?.dataset['key']
+  if (!key) return
+  filter.repo = filter.repo === key ? null : key
+  renderFlow()
+})
+// '지금 볼 곳'이 가리키는 PR이 필터나 병합 접기에 가려 있으면 먼저 보이게 한 뒤 이동한다
+document.getElementById('attention')!.addEventListener('click', (ev) => {
+  const id = (ev.target as Element).closest('a')?.getAttribute('href')?.slice(1)
+  const row = latest?.rows.find((r) => prRowId(r) === id)
+  if (!id || !row) return
+  ev.preventDefault()
+  clearFilter()
+  if (!row.open) showMerged = true
+  renderFlow()
+  location.hash = id
+  const el = document.getElementById(id)
+  el?.scrollIntoView({ block: 'center' })
+  el?.querySelector('a')?.focus({ preventScroll: true })
+})
 
 function sortRows(rows: MatrixRow[]): MatrixRow[] {
+  if (sortBy === 'oldest') return sortByOldest(rows)
   const rank = (r: MatrixRow) => OVERALL_ORDER.indexOf(r.overall) * 2 + (r.overall === 'wait' && r.station !== 'verify' ? 1 : 0)
   return rows.map((r, i) => ({ r, i })).sort((a, b) => rank(a.r) - rank(b.r) || a.i - b.i).map((x) => x.r)
 }
@@ -235,12 +376,27 @@ function sortRows(rows: MatrixRow[]): MatrixRow[] {
 /** 저장소별 요약 줄. 열린 PR이 없는 저장소도 감시 중임을 보여준다 */
 function renderRepoSummary(container: HTMLElement, d: MatrixResponse) {
   const work = d.work ?? []
-  container.innerHTML = summarizeRepos(d.rows, d.collection.map((c) => c.repo)).map((s) => `<li>
-      <span class="repo-tag" title="${esc(s.repo)}">${esc(repoName(s.repo))}</span>
+  const many = d.collection.length > 1
+  if (filter.repo && !d.collection.some((c) => c.repo === filter.repo)) filter.repo = null
+  setHtml(container, summarizeRepos(d.rows, d.collection.map((c) => c.repo)).map((s) => {
+    const body = `<span class="repo-tag" title="${esc(s.repo)}">${esc(repoName(s.repo))}</span>
       ${work.length ? `<b>${esc(t('로컬 작업 {n}', { n: work.filter((w) => w.repo === s.repo).length }))}</b>` : ''}
       <b>${esc(t('열림 {n}', { n: s.open }))}</b>
-      <span class="dim">${esc(t('병합 {n}', { n: s.merged }))}${s.lastActivityAt ? ` · ${esc(t('최근 활동 {ago}', { ago: ago(s.lastActivityAt) }))}` : ''}</span>
-    </li>`).join('')
+      <span class="dim">${esc(t('병합 {n}', { n: s.merged }))}${s.lastActivityAt ? ` · ${esc(t('최근 활동 {ago}', { ago: ago(s.lastActivityAt) }))}` : ''}</span>`
+    // 저장소가 여럿이면 눌러서 그 저장소만 볼 수 있다
+    return many ? `<li><button type="button" data-key="${esc(s.repo)}" aria-pressed="${filter.repo === s.repo}">${body}</button></li>` : `<li>${body}</li>`
+  }).join(''))
+}
+
+/** 저장소가 하나뿐이면 이름표를 줄마다 되풀이하지 않는다 */
+const repoTag = (repo: string) => ((latest?.collection.length ?? 0) > 1 ? `<span class="repo-tag" title="${esc(repo)}">${esc(repoName(repo))}</span> ` : '')
+
+/** 단계 한 칸. 아이콘은 장식이고 화면 낭독기는 문구를 읽는다 */
+function stageCellHtml(stage: StageKey, status: string, text: string, here: boolean, title = ''): string {
+  return `<div role="cell" class="stage-cell ${status}${here ? ' here' : ''}"${title ? ` title="${esc(title)}"` : ''}>`
+    + `<span class="icon" aria-hidden="true">${STATUS_ICON[status]}</span>`
+    + `<span class="stage-name" aria-hidden="true">${STAGE_SHORT[stage] ?? stage}</span>`
+    + `<span class="${status === 'na' ? 'sr-only' : 'txt'}">${esc(status === 'na' ? t('해당 없음') : text)}</span></div>`
 }
 
 /** 아직 GitHub에 없는 로컬 작업 한 줄 */
@@ -253,79 +409,72 @@ function workRowHtml(w: LocalWork, stages: { key: StageKey }[]): string {
   ].filter(Boolean).join(' · ')
   const status = w.fresh ? 'run' : 'unknown'
   const text = w.fresh ? t('개발 중') : t('확인 불가')
-  return `<div class="pr-row overall-${status}">`
-    + `<div class="pr-cell number work">${t('로컬')}</div>`
-    + `<div class="pr-cell title-cell"><span class="repo-tag" title="${esc(w.repo)}">${esc(repoName(w.repo))}</span> <span class="title-text" title="${esc(`${w.env} · ${short(w.sha)}`)}">${esc(w.branch)}</span> <span class="author">${esc(detail)}</span><span class="overall-text ${status}">${STATUS_ICON[status]} ${esc(text)} · ${t('GitHub에 없음')}</span></div>`
-    + stages.map(({ key }) => {
-      const cell = key === 'dev' ? status : 'na'
-      return `<div class="stage-cell ${cell}${key === 'dev' ? ' here' : ''}"><span class="icon" aria-hidden="true">${STATUS_ICON[cell]}</span><span class="stage-name">${STAGE_SHORT[key] ?? key}</span><span class="txt">${key === 'dev' ? esc(text) : ''}</span></div>`
-    }).join('')
+  return `<div role="row" class="pr-row overall-${status}">`
+    + `<div role="cell" class="pr-cell number work">${t('로컬')}</div>`
+    + `<div role="cell" class="pr-cell title-cell">${repoTag(w.repo)}<span class="title-text" title="${esc(`${w.env} · ${short(w.sha)}`)}">${esc(w.branch)}</span> <span class="author">${esc(detail)}</span><span class="overall-text ${status}">${STATUS_ICON[status]} ${esc(text)} · ${t('GitHub에 없음')}</span></div>`
+    + stages.map(({ key }) => stageCellHtml(key, key === 'dev' ? status : 'na', text, key === 'dev')).join('')
     + `</div>`
 }
 
-function renderPRList(container: HTMLElement, rows: MatrixRow[], work: LocalWork[]) {
-  if (!rows.length && !work.length) {
-    const empty = `<div class="empty-state">${t('수집된 PR이 없습니다. GitHub 동기화를 기다려 주세요…')}</div>`
-    if (empty !== lastListHtml) {
-      container.innerHTML = empty
-      lastListHtml = empty
-    }
+function prRowHtml(row: MatrixRow): string {
+  const title = row.url ? `<a href="${esc(row.url)}" target="_blank" rel="noopener">${esc(row.title)}</a>` : esc(row.title)
+  // 초 단위까지 보이면 갱신 때마다 줄이 다시 그려지므로 1분부터 보인다
+  const idle = row.lastActivityAt && ageSec(row.lastActivityAt) >= 60 ? ` · ${ago(row.lastActivityAt)}` : ''
+  return `<div role="row" class="pr-row overall-${row.overall}" id="${prRowId(row)}">`
+    + `<div role="cell" class="pr-cell number">#${row.number}</div>`
+    + `<div role="cell" class="pr-cell title-cell">${repoTag(row.repo)}<span class="title-text" title="${esc(row.title)}">${title}</span> <span class="author">@${esc(row.author)}${esc(idle)}</span>${row.automated ? ` <span class="bot">${t('봇')}</span>` : ''}<span class="overall-text ${row.overall}">${STATUS_ICON[row.overall]} ${esc(nowText(row))}</span></div>`
+    + row.cells.map((c) => stageCellHtml(c.stage, c.status, trServer(c.text), c.stage === row.station, trServer(c.text) + (c.sha ? ` · ${short(c.sha)}` : ''))).join('')
+    + `</div>`
+}
+
+function renderPRList(container: HTMLElement, rows: MatrixRow[], allWork: LocalWork[]) {
+  const filtering = isFiltering(filter)
+  filterNote.hidden = !filtering
+  if (!rows.length && !allWork.length) {
+    filterNote.hidden = true
+    setHtml(container, `<div class="empty-state">${t('수집된 PR이 없습니다. GitHub 동기화를 기다려 주세요…')}</div>`)
     return
   }
   const stages = meta?.stages ?? []
   const sorted = sortRows(rows)
   // 기본 화면은 열린 PR만 보여준다. 병합된 PR은 토글 뒤에 붙는다.
+  // 거르는 중에는 토글과 상관없이 병합·완료된 PR까지 찾아, 상태 숫자와 결과 수가 맞게 한다.
   const view = splitPrListRows(sorted, { showMerged, showDone })
-  const shown = view.shown
+  const shown = filtering ? filterPrRows(sorted, filter).slice(0, FILTER_LIMIT) : view.shown
+  // 로컬 작업은 상태 숫자에 들어가지 않으므로 상태로 거를 때는 뺀다
+  const work = filter.status ? [] : allWork.filter((w) => (!filter.repo || w.repo === filter.repo) && matchesQuery(filter.query, [w.branch, w.repo]))
+  if (filtering) {
+    const text = t('PR {total}개 중 {n}개 표시', { n: shown.length, total: rows.length })
+    const el = document.getElementById('filterText')!
+    if (el.textContent !== text) el.textContent = text
+  }
 
-  let html = `<div class="pr-row header"><div>PR</div><div>${t('제목')}</div>${stages.map((s) => `<div>${esc(stageName(s.key, s.label))}</div>`).join('')}</div>`
-  for (const w of work) html += workRowHtml(w, stages)
-  if (!view.openTotal) html += `<div class="empty-state small">${t('열린 PR이 없습니다')}</div>`
-  for (const row of shown) {
-    html += `<div class="pr-row overall-${row.overall}" id="${prRowId(row)}">`
-    html += `<div class="pr-cell number">#${row.number}</div>`
-    const title = row.url ? `<a href="${esc(row.url)}" target="_blank" rel="noopener">${esc(row.title)}</a>` : esc(row.title)
-    html += `<div class="pr-cell title-cell"><span class="repo-tag" title="${esc(row.repo)}">${esc(repoName(row.repo))}</span> <span class="title-text">${title}</span> <span class="author">@${esc(row.author)}</span>${row.automated ? ` <span class="bot">${t('봇')}</span>` : ''}<span class="overall-text ${row.overall}">${STATUS_ICON[row.overall]} ${esc(overallName(row.overall, row.overallText))}</span></div>`
-    for (const cell of row.cells) {
-      const here = cell.stage === row.station ? ' here' : ''
-      html += `<div class="stage-cell ${cell.status}${here}" title="${esc(trServer(cell.text))}${cell.sha ? ` · ${short(cell.sha)}` : ''}">`
-        + `<span class="icon" aria-hidden="true">${STATUS_ICON[cell.status]}</span>`
-        + `<span class="stage-name">${STAGE_SHORT[cell.stage] ?? cell.stage}</span>`
-        + `<span class="txt">${cell.status === 'na' ? '' : esc(trServer(cell.text))}</span></div>`
+  let html = ''
+  if (shown.length || work.length) {
+    html += `<div class="pr-table" role="table" aria-labelledby="prTitle"><div role="row" class="pr-row header"><div role="columnheader">PR</div><div role="columnheader">${t('제목')}</div>${stages.map((s) => `<div role="columnheader">${esc(stageName(s.key, s.label))}</div>`).join('')}</div>`
+      + work.map((w) => workRowHtml(w, stages)).join('') + shown.map(prRowHtml).join('') + `</div>`
+  }
+  if (filtering) {
+    if (!shown.length && !work.length) html += `<div class="empty-state small">${t('조건에 맞는 PR이 없습니다')}</div>`
+  } else {
+    if (!view.openTotal) html += `<div class="empty-state small">${t('열린 PR이 없습니다')}</div>`
+    if (view.mergedTotal) {
+      html += `<button type="button" class="more-btn" id="toggleMerged" aria-expanded="${showMerged}">${showMerged ? t('병합된 PR 숨기기 ▴') : t('병합된 PR {n}개 보기 ▾', { n: view.mergedTotal })}</button>`
     }
-    html += `</div>`
+    if (showMerged && view.doneTotal) {
+      html += `<button type="button" class="more-btn" id="toggleDone" aria-expanded="${showDone}">${showDone ? t('완료 숨기기 ▴') : t('완료 {n}개 보기 ▾', { n: view.doneTotal })}</button>`
+    }
   }
-  if (view.mergedTotal) {
-    html += `<button type="button" class="more-btn" id="toggleMerged" aria-expanded="${showMerged}">${showMerged ? t('병합된 PR 숨기기 ▴') : t('병합된 PR {n}개 보기 ▾', { n: view.mergedTotal })}</button>`
-  }
-  if (showMerged && view.doneTotal) {
-    html += `<button type="button" class="more-btn" id="toggleDone" aria-expanded="${showDone}">${showDone ? t('완료 숨기기 ▴') : t('완료 {n}개 보기 ▾', { n: view.doneTotal })}</button>`
-  }
-  // 데이터가 그대로면 다시 그리지 않아 30초 갱신 때 포커스가 사라지지 않는다
-  if (html === lastListHtml) return
-
-  // 접기·펼치기나 데이터 변경으로 목록을 다시 그려도 키보드 포커스를 같은 곳에 둔다
-  const focused = document.activeElement instanceof HTMLElement && container.contains(document.activeElement)
-    ? { id: document.activeElement.id, href: document.activeElement.getAttribute('href') }
-    : null
-
-  container.innerHTML = html
-  lastListHtml = html
+  if (!setHtml(container, html)) return
   document.getElementById('toggleMerged')?.addEventListener('click', () => {
     showMerged = !showMerged
     if (!showMerged) showDone = false
-    if (latest) renderPRList(container, latest.rows, latest.work ?? [])
+    renderFlow()
   })
   document.getElementById('toggleDone')?.addEventListener('click', () => {
     showDone = !showDone
-    if (latest) renderPRList(container, latest.rows, latest.work ?? [])
+    renderFlow()
   })
-
-  if (focused?.id) document.getElementById(focused.id)?.focus({ preventScroll: true })
-  else if (focused?.href) {
-    const link = Array.from(container.querySelectorAll('a')).find((a) => a.getAttribute('href') === focused.href)
-    link?.focus({ preventScroll: true })
-  }
 }
 
 function renderCounters(container: HTMLElement, counts: Record<string, number>) {
@@ -337,11 +486,13 @@ function renderCounters(container: HTMLElement, counts: Record<string, number>) 
     { key: 'wait', label: t('대기') },
     { key: 'done', label: t('완료') },
   ]
-  container.innerHTML = items.map((item) => {
+  setHtml(container, items.map((item) => {
     const n = counts[item.key] ?? 0
+    const on = filter.status === item.key
     const hot = (item.key === 'fail' || item.key === 'unknown') && n > 0 ? ' hot' : ''
-    return `<div class="counter-card ${item.key}${hot}"><span class="count"><span class="count-icon" aria-hidden="true">${STATUS_ICON[item.key]}</span>${n}</span><span class="label">${item.label}</span></div>`
-  }).join('')
+    // 고른 상태가 0건이 되어도 다시 눌러 풀 수 있어야 한다
+    return `<button type="button" class="counter-card ${item.key}${hot}" data-key="${item.key}" aria-pressed="${on}"${n || on ? '' : ' disabled'}><span class="count-icon" aria-hidden="true">${STATUS_ICON[item.key]}</span><span class="label">${item.label}</span><span class="count">${n}</span></button>`
+  }).join(''))
 }
 
 function renderEnvironments(container: HTMLElement, envs: EnvStatus[]) {
@@ -412,11 +563,7 @@ function renderApproval(container: HTMLElement, a: ApprovalStatus) {
 
   if (!a.session) {
     // 로그인 전에도 승인 버튼을 보여 줘서 '여기서 승인한다'는 걸 알 수 있게
-    html += `<form class="approval-login" id="loginForm">
-        <input name="name" autocomplete="username" placeholder="${t('승인자 이름')}" required aria-label="${t('승인자 이름')}">
-        <input name="password" type="password" autocomplete="current-password" placeholder="${t('비밀번호')}" required aria-label="${t('비밀번호')}">
-        <button type="submit">${t('로그인')}</button>
-      </form>
+    html += `${loginFormHtml('loginForm')}
       <div class="approval-buttons locked" aria-hidden="true">
         <button type="button" class="ok" disabled tabindex="-1">${t('직접 써 봤고 OK')}</button>
         <button type="button" class="bad" disabled tabindex="-1">${t('문제 있음 (반려)')}</button>
@@ -444,26 +591,7 @@ function renderApproval(container: HTMLElement, a: ApprovalStatus) {
     if (el) { el.textContent = s; el.className = `approval-msg ${bad ? 'bad' : 'ok'}` }
   }
 
-  document.getElementById('loginForm')?.addEventListener('submit', async (ev) => {
-    ev.preventDefault()
-    if (approvalBusy) return
-    approvalBusy = true
-    const f = new FormData(ev.target as HTMLFormElement)
-    try {
-      await fetchJson('/api/approval/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: f.get('name'), password: f.get('password') }),
-      })
-      ;(document.activeElement as HTMLElement | null)?.blur()
-      approvalKey = ''
-      await refresh()
-    } catch (err) {
-      msg(err instanceof Error ? err.message : String(err), true)
-    } finally {
-      approvalBusy = false
-    }
-  })
+  bindLogin('loginForm', async () => { approvalKey = ''; await refresh() }, (m) => msg(m, true))
 
   document.getElementById('logoutBtn')?.addEventListener('click', async () => {
     await fetchJson('/api/approval/logout', { method: 'POST' }).catch(() => null)
@@ -526,11 +654,7 @@ function renderRepos(container: HTMLElement, r: ReposResponse, approvalShown: bo
     </form>
     <div class="dim hint">${esc(hint)}</div>`
   if (ownLogin && !r.session) {
-    html += `<form class="approval-login repo-login" id="repoLoginForm">
-        <input name="name" autocomplete="username" placeholder="${t('승인자 이름')}" required aria-label="${t('승인자 이름')}">
-        <input name="password" type="password" autocomplete="current-password" placeholder="${t('비밀번호')}" required aria-label="${t('비밀번호')}">
-        <button type="submit">${t('로그인')}</button>
-      </form>`
+    html += loginFormHtml('repoLoginForm', ' repo-login')
   } else if (ownLogin && r.session) {
     html += `<div class="dim repo-login">${t('로그인: ')}<b>${esc(r.session.actor)}</b> · <button type="button" class="link" id="repoLogoutBtn">${t('로그아웃')}</button></div>`
   }
@@ -549,26 +673,7 @@ function renderRepos(container: HTMLElement, r: ReposResponse, approvalShown: bo
   }
   const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(csrf ? { 'x-px-csrf': csrf } : {}) }
 
-  document.getElementById('repoLoginForm')?.addEventListener('submit', async (ev) => {
-    ev.preventDefault()
-    if (repoBusy) return
-    repoBusy = true
-    const f = new FormData(ev.target as HTMLFormElement)
-    try {
-      await fetchJson('/api/approval/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: f.get('name'), password: f.get('password') }),
-      })
-      ;(document.activeElement as HTMLElement | null)?.blur()
-      repoKey = ''
-      await refresh()
-    } catch (err) {
-      msg(err instanceof Error ? err.message : String(err), true)
-    } finally {
-      repoBusy = false
-    }
-  })
+  bindLogin('repoLoginForm', async () => { repoKey = ''; await refresh() }, (m) => msg(m, true))
 
   document.getElementById('repoLogoutBtn')?.addEventListener('click', async () => {
     await fetchJson('/api/approval/logout', { method: 'POST' }).catch(() => null)
@@ -628,34 +733,11 @@ function showLoginGate() {
   document.getElementById('main')!.hidden = true
   for (const id of ['lastSync', 'prCount']) document.getElementById(id)!.hidden = true
   document.getElementById('loginGate')!.hidden = false
-  document.getElementById('gateBody')!.innerHTML = `<form class="approval-login" id="gateForm">
-      <input name="name" autocomplete="username" placeholder="${t('승인자 이름')}" required aria-label="${t('승인자 이름')}">
-      <input name="password" type="password" autocomplete="current-password" placeholder="${t('비밀번호')}" required aria-label="${t('비밀번호')}">
-      <button type="submit">${t('로그인')}</button>
-    </form>
+  document.getElementById('gateBody')!.innerHTML = `${loginFormHtml('gateForm')}
     <div class="dim hint">${t('로그인하면 모니터를 볼 수 있습니다')}</div>
     <div class="approval-msg bad" id="gateMsg" role="alert"></div>`
-  const form = document.getElementById('gateForm') as HTMLFormElement
-  form.querySelector('input')!.focus()
-  let busy = false
-  form.addEventListener('submit', async (ev) => {
-    ev.preventDefault()
-    if (busy) return
-    busy = true
-    const f = new FormData(form)
-    try {
-      await fetchJson('/api/approval/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: f.get('name'), password: f.get('password') }),
-      })
-      location.reload()
-    } catch (err) {
-      document.getElementById('gateMsg')!.textContent = err instanceof Error ? err.message : String(err)
-    } finally {
-      busy = false
-    }
-  })
+  document.querySelector<HTMLInputElement>('#gateForm input')!.focus()
+  bindLogin('gateForm', () => location.reload(), (m) => { document.getElementById('gateMsg')!.textContent = m })
 }
 
 async function init() {
@@ -682,7 +764,7 @@ async function init() {
   fitCanvas()
   await refresh()
   const animate = () => {
-    scene!.frame()
+    if (!factoryFolded) scene!.frame()
     requestAnimationFrame(animate)
   }
   animate()
@@ -690,9 +772,15 @@ async function init() {
   setInterval(refresh, (meta?.refreshSeconds ?? 30) * 1000)
 }
 
+let refreshSeq = 0
+let appliedSeq = 0
 async function refresh() {
+  const seq = ++refreshSeq
   try {
     const [data, repos] = await Promise.all([fetchJson<MatrixResponse>('/api/matrix'), fetchJson<ReposResponse>('/api/repos')])
+    // 늦게 도착한 옛 응답이 새 화면(승인·연결 직후)을 덮지 않게 한다
+    if (seq < appliedSeq) return
+    appliedSeq = seq
     latest = data
     renderRepos(document.getElementById('repoBody')!, repos, data.approval.enabled)
     scene?.update(data)
@@ -700,15 +788,13 @@ async function refresh() {
     const items = attentionItems(data)
     renderAttention(document.getElementById('attention')!, items)
     renderSummary(document.getElementById('srSummary')!, data, items)
-    renderRepoSummary(document.getElementById('repoSummary')!, data)
-    renderPRList(document.getElementById('prList')!, data.rows, data.work ?? [])
-    renderCounters(document.getElementById('counters')!, data.counts)
+    renderFlow()
+    renderStageStrip(data)
     renderEnvironments(document.getElementById('envList')!, data.environments)
     renderSecurity(document.getElementById('securityList')!, data.security)
     renderApproval(document.getElementById('approvalBody')!, data.approval)
 
-    const focus = data.rows.find((r) => r.overall === 'fail')?.station ?? data.rows.find((r) => r.station === 'verify')?.station ?? null
-    scrollToStage(focus)
+    focusStage(data)
 
     const syncEl = document.getElementById('lastSync')
     // 수집 칩도 첫 저장소만 보지 않는다: 실패가 하나라도 있으면 실패,

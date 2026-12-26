@@ -1,4 +1,4 @@
-import type { MatrixRow } from './types'
+import type { MatrixRow, Overall } from './types'
 
 /** PR 목록 나누기 결과 */
 export interface PrListSplit {
@@ -56,4 +56,31 @@ export function repoLabel(repo: string, all: readonly string[]): string {
   const name = (r: string) => r.slice(r.indexOf('/') + 1)
   const clash = all.some((r) => r !== repo && name(r).toLowerCase() === name(repo).toLowerCase())
   return clash ? repo : name(repo)
+}
+
+export interface PrFilter {
+  status: Overall | null
+  repo: string | null
+  query: string
+}
+
+export const isFiltering = (f: PrFilter): boolean => !!(f.status || f.repo || f.query.trim())
+
+/** 검색어를 공백으로 나눠 모두 들어 있는지 본다 (대소문자 무시) */
+export function matchesQuery(query: string, fields: readonly string[]): boolean {
+  const text = fields.join('\n').toLowerCase()
+  return query.toLowerCase().split(/\s+/).every((word) => text.includes(word))
+}
+
+/** 상태·저장소·검색어를 모두 만족하는 행만 남긴다. 병합·완료된 PR도 찾는다 (입력 순서 유지) */
+export function filterPrRows(rows: readonly MatrixRow[], f: PrFilter): MatrixRow[] {
+  return rows.filter((r) => (!f.status || r.overall === f.status)
+    && (!f.repo || r.repo === f.repo)
+    && matchesQuery(f.query, [`#${r.number}`, r.title, `@${r.author}`, r.branch, r.repo]))
+}
+
+/** 활동이 오래 없던 순. 시각을 모르는 행은 맨 뒤로 보낸다 */
+export function sortByOldest(rows: readonly MatrixRow[]): MatrixRow[] {
+  const at = (r: MatrixRow) => (r.lastActivityAt ? Date.parse(r.lastActivityAt) : Infinity)
+  return [...rows].sort((a, b) => (at(a) === at(b) ? 0 : at(a) - at(b)))
 }
