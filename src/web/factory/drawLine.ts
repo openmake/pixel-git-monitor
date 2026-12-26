@@ -7,6 +7,11 @@ import type { Brush } from './brush'
 import { ACCENT, BELT_X0, BELT_X1, BELT_Y, BOX_Y, colX, DESK_Y, DIM, DOCK_X, F11B, F9, FRAME, H, INK, MACHINE_Y, SLOTS, stageIndex, TAG_COLOR, TRUCK_X } from './layout'
 import { busyOf, stats, type FactoryState } from './state'
 
+/** 현황판 칸은 네 글자까지 들어간다. 큰 수는 12k·3M으로 줄인다 (정확한 수는 서명 검사대에 있다) */
+export function boardCount(n: number): string {
+  return n < 10_000 ? String(n) : n < 1_000_000 ? `${Math.floor(n / 1000)}k` : `${Math.floor(n / 1_000_000)}M`
+}
+
 export function drawMachines(g: Brush, st: FactoryState) {
   STAGE_KEYS.forEach((k, i) => {
     const s = stats(st, k)
@@ -110,9 +115,9 @@ export function drawScreens(g: Brush, st: FactoryState) {
   // 관제실 벽 현황판: 서명 검사 통과·거부 수
   const sec = st.data?.security
   g.text(tr('서명 통과'), 17, 16, DIM, F9)
-  g.text(String(sec?.accepted ?? 0), 88, 16, PAL.green, F9, 'right')
+  g.text(boardCount(sec?.accepted ?? 0), 88, 16, PAL.green, F9, 'right')
   g.text(tr('위조 거부'), 17, 26, DIM, F9)
-  g.text(String(sec?.rejected ?? 0), 88, 26, (sec?.rejected ?? 0) > 0 ? PAL.red : DIM, F9, 'right')
+  g.text(boardCount(sec?.rejected ?? 0), 88, 26, (sec?.rejected ?? 0) > 0 ? PAL.red : DIM, F9, 'right')
   // 콘솔 화면 3개: 통과 체크 / 거부 경보 / 신호 파형
   const cy = 43
   const ok = st.towerFlash > 0 && Math.floor(st.t / 6) % 2 === 0

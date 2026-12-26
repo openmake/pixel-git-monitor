@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { CellStatus, MatrixResponse, MatrixRow, StageKey } from '../src/shared/types'
 import { STAGE_KEYS } from '../src/shared/types'
+import { boardCount } from '../src/web/factory/drawLine'
 import { hit } from '../src/web/factory/hit'
 import { step } from '../src/web/factory/simulate'
 import { createState, type FactoryState } from '../src/web/factory/state'
@@ -73,5 +74,9 @@ describe('공장 장면', () => {
     const b = st.boxes.get('o/app#7')!
     expect(hit(st, b.x + 5, b.y + 5)?.number).toBe(7)
     expect(hit(st, 5, 5)).toBeNull()
+  })
+
+  it('현황판 숫자는 네 글자를 넘지 않게 줄인다', () => {
+    expect([0, 9999, 10_000, 12_521, 999_999, 1_000_000].map(boardCount)).toEqual(['0', '9999', '10k', '12k', '999k', '1M'])
   })
 })

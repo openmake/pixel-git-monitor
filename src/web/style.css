@@ -486,6 +486,9 @@ code { font-family: var(--pixel); font-size: 12px; color: var(--accent); backgro
   /* 제목이 잘리지 않게 작성자를 둘째 줄로 내린다 */
   .pr-cell.title-cell { flex-wrap: wrap; row-gap: 0; }
   .pr-cell.title-cell .title-text { flex: 1 1 100%; }
+}
+/* 태블릿에서만 이름표와 제목을 한 줄에 둔다. 모바일은 제목이 한 줄을 다 쓴다 */
+@media (min-width: 641px) and (max-width: 1024px) {
   .pr-cell.title-cell:has(.repo-tag) .title-text { flex: 1 1 60%; }
 }
 @media (max-width: 380px) {
