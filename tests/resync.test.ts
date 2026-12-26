@@ -481,3 +481,25 @@ describe('resync 결과의 API 노출', () => {
     }
   })
 })
+
+describe('병합 당시 없던 필수 체크의 조회', () => {
+  it('병합 24시간 뒤 한 번 더 확인하고 나서 조회를 멈춘다', async () => {
+    const store = openStore(':memory:')
+    const config = testConfig()
+    config.github.checks = ['ci', 'windows']
+    const merged = pr(1, hex(1), 'closed')
+    seedPR(store, merged)
+    seedCheck(store, 1, hex(1))
+    const { reader, checkCalls } = fakeReader([merged])
+    const run = async (hours: number) => {
+      const before = checkCalls.length
+      await resyncRepo({ store, config, reader, now: () => new Date(Date.parse(AT) + hours * 3600_000) }, REPO)
+      return checkCalls.length - before
+    }
+    expect(await run(1)).toBe(1) // 아직 늦게 생길 수 있어 계속 조회한다
+    expect(await run(2)).toBe(1)
+    expect(await run(25)).toBe(1) // 마지막 확인
+    expect(await run(26)).toBe(0)
+    store.close()
+  })
+})

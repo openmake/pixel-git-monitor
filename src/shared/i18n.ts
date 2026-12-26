@@ -247,6 +247,7 @@ const SERVER_EXACT: Record<string, string> = {
   '병합됨': 'Merged',
   'CI 통과': 'CI passed',
   'CI 실패': 'CI failed',
+  '실패한 채 병합': 'Merged red',
   'CI 실행 중': 'CI running',
   'CI 대기': 'CI pending',
   '러너 대기 중': 'Waiting for runner',

@@ -367,6 +367,8 @@ button:focus-visible, .pr-tools input:focus-visible, .pr-tools select:focus-visi
 @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 .stage-cell .icon { display: inline-block; }
 .stage-cell.fail .icon { animation: blink-fail 1s steps(2) infinite; }
+/* 이미 나간 PR의 지난 실패는 경고처럼 깜빡이지 않는다 */
+.pr-row.overall-done .stage-cell.fail .icon { animation: none; }
 .stage-cell.run .icon { animation: spin 2s linear infinite; }
 @media (prefers-reduced-motion: reduce) {
   .stage-cell .icon { animation: none !important; }

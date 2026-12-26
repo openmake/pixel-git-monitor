@@ -228,6 +228,23 @@ export function includesCommit(commits: CommitOrder, repo: string, installed: st
   return ia <= ib
 }
 
+/** 병합 뒤 이 시간이 지나도록 기록이 없는 필수 체크는 병합 당시 없던 체크로 본다 */
+const MISSING_CHECK_GRACE_MS = 24 * 3600_000
+
+/** 병합한 지 충분히 지나 새 체크가 더 생기지 않을 PR인가 */
+export const checksSettled = (pr: PRFact, now: string): boolean =>
+  !!pr.mergedAt && Date.parse(now) - Date.parse(pr.mergedAt) >= MISSING_CHECK_GRACE_MS
+
+/**
+ * 이 PR에 실제로 적용할 필수 체크. 나중에 생긴 체크를 예전 PR에 요구하면 영원히 'CI 대기'로 남으므로,
+ * 병합 후 충분히 지났으면 기록이 있는 필수 체크만 본다. 기록이 하나도 없으면 근거가 없으니 그대로 둔다.
+ */
+export function requiredChecksOf(pr: PRFact, required: string[], now: string): string[] {
+  if (!checksSettled(pr, now)) return required
+  const present = required.filter((name) => pr.checks.some((c) => c.name === name))
+  return present.length ? present : required
+}
+
 /**
  * 미분류 완료 결론: action_required/startup_failure는 실패로 본다.
  * 그 밖의 완료 결론(stale, 결론 null 등)은 fail도 wait도 아닌 별도
@@ -236,8 +253,8 @@ export function includesCommit(commits: CommitOrder, repo: string, installed: st
  * cancelled도 unknown이다: 사람이 멈췄거나, 러너를 배정받지 못했거나, 제한 시간을 넘긴
  * 것이라 코드가 통과했는지 실패했는지 알 수 없다. 다시 실행해야 결과가 나온다.
  */
-function evaluateCI(pr: PRFact, config: MonitorConfig): { status: CellStatus; detail?: string; text?: string } {
-  const requiredChecks = checksFor(config, pr.repo)
+function evaluateCI(pr: PRFact, config: MonitorConfig, now: string): { status: CellStatus; detail?: string; text?: string } {
+  const requiredChecks = requiredChecksOf(pr, checksFor(config, pr.repo), now)
   if (!pr.checks.length) return { status: 'wait' }
 
   const latest = new Map<string, { status: string; conclusion: string | null }>()
@@ -375,9 +392,15 @@ export function evaluate(opts: { facts: Facts; config: MonitorConfig; now: strin
     if (pr.state === 'closed' && !pr.mergedAt) continue
 
     const open = !pr.mergedAt
-    const ciStatus = evaluateCI(pr, config)
+    const ciStatus = evaluateCI(pr, config, now)
     const skip = new Set(repoSettingsOf(config, pr.repo).skipStages ?? [])
     const envOf = (envName: string) => environments.find((e) => e.env === envName && e.repo === pr.repo)
+
+    // CI가 실패한 채 병합됐어도 운영에 나갔으면 더 할 일이 없다. CI 칸에는 실패를 남기고 전체 판정에서만 뺀다.
+    // 관측이 잠깐 끊겨도 뒤집히지 않게 신선도와 상관없이 설치된 커밋으로 본다.
+    const prodSha = skip.has('production') ? null : envOf(prodEnv)?.sha
+    const shippedRed = !open && ciStatus.status === 'fail' && !!prodSha && !!pr.mergeSha
+      && includesCommit(facts.commits, pr.repo, prodSha, pr.mergeSha) === true
 
     const dev: Cell = open
       ? { stage: 'dev', status: 'run', text: '개발 중', sha: pr.headSha }
@@ -385,7 +408,8 @@ export function evaluate(opts: { facts: Facts; config: MonitorConfig; now: strin
     const ci: Cell = {
       stage: 'ci',
       status: ciStatus.status,
-      text: ciStatus.text ? ciStatus.text
+      text: shippedRed ? '실패한 채 병합'
+        : ciStatus.text ? ciStatus.text
         : ciStatus.status === 'pass' ? 'CI 통과'
         : ciStatus.status === 'fail' ? 'CI 실패'
         : ciStatus.status === 'run' ? 'CI 실행 중'
@@ -437,7 +461,8 @@ export function evaluate(opts: { facts: Facts; config: MonitorConfig; now: strin
 
     const cells: Cell[] = [dev, ci, merge, staging, verify, production]
     // 배포 단계가 하나도 없는 저장소에서도 열린 PR은 끝난 것이 아니다
-    const judgedOverall = overallFromCells(cells)
+    const judged = shippedRed ? cells.filter((c) => c.stage !== 'ci') : cells
+    const judgedOverall = overallFromCells(judged)
     const overall = open && judgedOverall === 'done' ? 'wait' : judgedOverall
     counts[overall]++
 
@@ -453,7 +478,7 @@ export function evaluate(opts: { facts: Facts; config: MonitorConfig; now: strin
       overall,
       overallText: config.glossary.overall[overall] ?? overall,
       cells,
-      station: stationOf(cells),
+      station: stationOf(judged),
       lastActivityAt: pr.updatedAt,
       automated: pr.automated,
     })

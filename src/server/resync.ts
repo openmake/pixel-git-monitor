@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { checksFor, type MonitorConfig } from './config'
 import { EVENT_RETENTION_DAYS, type Store, type NewEvent } from './db'
-import { buildFacts, type PRFact } from './engine'
+import { buildFacts, type PRFact, checksSettled, requiredChecksOf } from './engine'
 
 /** public API 60회/시간 보호 — 재동기화 1회당 체크 실행 조회 예산 */
 const CHECK_BUDGET = 20
@@ -164,12 +164,17 @@ export async function resyncRepo(deps: {
     const recheckFailed = cycle % FAILED_CHECK_RECHECK_EVERY === 0
     const facts = buildFacts(store.listEvents(), config)
     const checks = checksFor(config, repo)
+    // 병합 당시 없던 필수 체크는 기다리지 않는다. 다만 모니터가 꺼진 사이 생긴 체크를 놓치지 않게,
+    // 병합 후 충분히 지난 뒤 한 번은 조회하고 나서 멈춘다.
+    const finalKey = (number: number, sha: string) => `resync:checks-final:${repo}#${number}@${sha}`
+    const settled = (fact: PRFact | undefined): boolean => !!fact && (hasCompleteChecks(fact, checks)
+      || (hasCompleteChecks(fact, requiredChecksOf(fact, checks, at)) && !!store.getMeta(finalKey(fact.number, fact.headSha))))
     const currentNumbers = new Set(prs.map((pr) => pr.number))
     const targets: { number: number; sha: string; priority: number; order: number }[] = []
 
     for (const [index, pr] of prs.entries()) {
       const fact = facts.prs.get(`${repo}#${pr.number}`)
-      const complete = hasCompleteChecks(fact, checks)
+      const complete = settled(fact)
       // 열린 PR은 체크 재실행을 반영해야 하므로 완료됐어도 매번 조회한다
       if (pr.state === 'open' || !complete || (recheckFailed && hasFailedChecks(fact, checks))) {
         targets.push({ number: pr.number, sha: pr.head.sha, priority: pr.state === 'open' ? 0 : 1, order: index })
@@ -180,7 +185,7 @@ export async function resyncRepo(deps: {
     for (const fact of facts.prs.values()) {
       if (fact.repo !== repo || currentNumbers.has(fact.number) || !fact.headSha) continue
       if (fact.state !== 'open' && !fact.mergedAt) continue
-      if (hasCompleteChecks(fact, checks) && !(recheckFailed && hasFailedChecks(fact, checks))) continue
+      if (settled(fact) && !(recheckFailed && hasFailedChecks(fact, checks))) continue
       targets.push({ number: fact.number, sha: fact.headSha, priority: 2, order: -fact.number })
     }
 
@@ -224,6 +229,8 @@ export async function resyncRepo(deps: {
         }
         continue
       }
+      const fact = facts.prs.get(`${repo}#${target.number}`)
+      if (fact && fact.headSha === target.sha && checksSettled(fact, at) && !hasCompleteChecks(fact, checks)) store.setMeta(finalKey(target.number, target.sha), at)
       const runs = ((checksRes.data as { check_runs?: CheckRunData[] }).check_runs ?? [])
       for (const run of runs) {
         const dedupKey = `check:${repo}:${run.id}:${run.status}:${run.conclusion ?? ''}`

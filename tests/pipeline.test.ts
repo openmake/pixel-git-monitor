@@ -248,3 +248,49 @@ describe('CI 러너 대기와 취소', () => {
     expect(ci(...base, ['mac', 'completed', 'success'])[1]).toBe('CI 통과')
   })
 })
+
+describe('끝난 PR의 남은 CI 기록', () => {
+  const MERGED = '2026-11-28T00:00:00.000Z'
+  const at = (hours: number) => new Date(Date.parse(MERGED) + hours * 3600_000).toISOString()
+  type Check = [name: string, conclusion: string | null, status?: string]
+  function judge(opts: { checks: Check[]; now: string; production?: string; observedAt?: string; open?: boolean; noDeploy?: boolean }) {
+    const config = testConfig({ repoSettings: { [REPO]: { checks: ['core', 'windows'], ...(opts.noDeploy ? { skipStages: ['staging', 'production'] as const } : {}) } } } as Partial<MonitorConfig>)
+    const store = openStore(':memory:')
+    const ev = (type: string, payload: unknown, when = MERGED) => store.insertEvent({ source: 'resync', dedupKey: `${type}:${Math.random()}`, type, actor: null, repo: REPO, occurredAt: when, receivedAt: when, payload: JSON.stringify(payload) })
+    ev('main_commits', { shas: [sha('c'), sha('b'), sha('a')] })
+    ev('pull_request', { number: 1, title: 'PR', user: { login: 'u' }, head: { ref: 'x', sha: sha('9') }, state: opts.open ? 'open' : 'closed', merged_at: opts.open ? null : MERGED, merge_commit_sha: opts.open ? null : sha('b'), updated_at: MERGED })
+    opts.checks.forEach(([name, conclusion, status = 'completed'], id) => ev('check_run', { id, name, status, conclusion, pr_number: 1, pr_sha: sha('9') }))
+    if (opts.production) for (const env of ['staging', 'production']) ev('observation', { env, sha: opts.production, key_id: 'k' }, opts.observedAt ?? opts.now)
+    const row = evaluate({ facts: buildFacts(store.listEvents(), config), config, now: opts.now }).rows[0]!
+    store.close()
+    return { ci: row.cells[1]!.status, text: row.cells[1]!.text, overall: row.overall, station: row.station }
+  }
+
+  it('병합 당시 없던 필수 체크는 24시간 뒤부터 기다리지 않는다', () => {
+    const checks: Check[] = [['core', 'success']]
+    expect(judge({ checks, now: at(23), noDeploy: true })).toMatchObject({ ci: 'wait', overall: 'wait' })
+    expect(judge({ checks, now: at(25), noDeploy: true })).toMatchObject({ ci: 'pass', overall: 'done', station: null })
+  })
+
+  it('기록이 있는 체크가 통과하지 않았거나 기록이 전혀 없으면 통과로 보지 않는다', () => {
+    expect(judge({ checks: [['core', 'failure']], now: at(25), noDeploy: true }).ci).toBe('fail')
+    expect(judge({ checks: [['core', 'cancelled']], now: at(25), noDeploy: true }).ci).toBe('unknown')
+    expect(judge({ checks: [['core', 'success'], ['windows', null, 'in_progress']], now: at(25), noDeploy: true }).ci).toBe('run')
+    expect(judge({ checks: [], now: at(25), noDeploy: true }).ci).toBe('wait')
+    expect(judge({ checks: [['lint', 'success']], now: at(25), noDeploy: true }).ci).toBe('wait')
+  })
+
+  it('열린 PR은 오래돼도 빠진 체크를 기다린다', () => {
+    expect(judge({ checks: [['core', 'success']], now: at(100), open: true }).ci).toBe('wait')
+  })
+
+  it('실패한 채 병합된 PR은 운영에 설치돼야 완료되고, CI 칸에는 실패가 남는다', () => {
+    const checks: Check[] = [['core', 'failure'], ['windows', 'success']]
+    expect(judge({ checks, now: at(1), production: sha('a') })).toMatchObject({ overall: 'fail', station: 'ci', text: 'CI 실패' })
+    expect(judge({ checks, now: at(1), production: sha('c') })).toEqual({ ci: 'fail', text: '실패한 채 병합', overall: 'done', station: null })
+    // 운영이 없는 저장소는 나간 것을 확인할 수 없으므로 실패로 남는다
+    expect(judge({ checks, now: at(1), noDeploy: true }).overall).toBe('fail')
+    // 관측이 끊기면 다시 '실패'가 아니라 '확인 불가'가 된다
+    expect(judge({ checks, now: at(5), production: sha('c'), observedAt: at(1) }).overall).toBe('unknown')
+  })
+})
