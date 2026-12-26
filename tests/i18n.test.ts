@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { detectLang, EN, lcdText, overallName, stageName, t, trServer } from '../src/shared/i18n'
@@ -58,7 +58,9 @@ describe('화면 언어', () => {
   it('화면 코드의 한국어 문구는 모두 영어 번역이 있다', () => {
     const allowed = new Set(['한국어', '가A1'])
     const missing: string[] = []
-    for (const f of ['src/web/main.ts', 'src/web/factory.ts']) {
+    const factory = readdirSync(join(ROOT, 'src/web/factory')).map((f) => `src/web/factory/${f}`)
+    expect(factory.length).toBeGreaterThan(0)
+    for (const f of ['src/web/main.ts', 'src/web/factory.ts', ...factory]) {
       const code = codeOf(f)
       // 화면 문구는 모두 작은따옴표 문자열로 t()·tr()에 넘긴다
       for (const m of code.matchAll(SINGLE)) {
